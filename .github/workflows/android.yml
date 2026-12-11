@@ -1,4 +1,4 @@
-# Builds the signed Android APK (64-bit ARM phones) on every push to the mobile branch and
+# Builds the signed Android APK (64-bit ARM phones) on every app change pushed to main and
 # puts it on the "android-preview" pre-release, so a phone can download it directly.
 # Nothing Android is needed on a developer PC: GitHub's Ubuntu runners ship the SDK and NDK.
 # Pre-releases are not "latest", so the landing page's Windows download is unaffected.
@@ -6,7 +6,8 @@ name: android
 
 on:
   push:
-    branches: [mobile]
+    branches: [main]
+    paths-ignore: ["docs/**", "**.md"] # website and docs changes need no new APK
   workflow_dispatch:
 
 permissions:
