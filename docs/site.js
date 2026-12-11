@@ -15,15 +15,6 @@ fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accep
   })
   .catch(() => {});
 
-// Android: the newest APK on the android-preview pre-release.
-fetch(`https://api.github.com/repos/${REPO}/releases/tags/android-preview`, { headers: { Accept: "application/vnd.github+json" } })
-  .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
-  .then((rel) => {
-    const apk = (rel.assets || []).find((a) => /\.apk$/i.test(a.name));
-    if (apk) for (const a of document.querySelectorAll(".apk-link")) a.href = apk.browser_download_url;
-  })
-  .catch(() => {});
-
 // The preview's dial: ticks fill in, then the lock opens, on a loop.
 const ticks = document.getElementById("ticks");
 const lines = [];
