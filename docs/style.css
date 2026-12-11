@@ -149,3 +149,5 @@ footer a:hover { color: var(--ink); text-decoration: underline; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   html { scroll-behavior: auto; }
 }
+.btn small { font-size: .7em; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .65; margin-left: 2px; }
+.final .cta { justify-content: center; }
