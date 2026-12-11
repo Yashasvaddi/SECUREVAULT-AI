@@ -421,6 +421,8 @@ struct AiStatus {
     chat_label: &'static str,
     /// Every built-in chat model on this device (phones also offer a fast one).
     builtin: Vec<BuiltinModel>,
+    /// Size of the embedding model, which every built-in setup also downloads.
+    embed_size: u64,
 }
 
 #[derive(Serialize)]
@@ -473,6 +475,7 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
                 ready: local_ai::ready(&dir, m),
             })
             .collect(),
+        embed_size: local_ai::EMBED.size,
     })
 }
 

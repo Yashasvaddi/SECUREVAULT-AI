@@ -301,19 +301,24 @@ async function loadModels() {
   $("choice-desc").textContent = `${ai.chat_label} + nomic-embed-text, inside the app.` +
     (document.documentElement.classList.contains("mobile") ? " Runs on this phone." : " Uses your GPU when there is one.");
 
+  // Built-in AI needs the search model plus at least one chat model (phones: 1.7B and/or 0.6B).
+  const ready = ai.builtin.filter((m) => m.ready);
+  const setUp = ai.embed && ready.length > 0;
   let banner = "", canDownload = false, canEmbed;
   if (mode === "builtin") {
     canEmbed = ai.embed;
-    if (ai.missing) {
+    if (!setUp) {
       banner = offline
         ? "The built-in AI models are not downloaded yet: connect to the internet and log in again to set them up."
-        : `Set up the built-in AI: a one-time ${gb} GB download. Uploading and answers need it.`;
+        : phone
+          ? "Set up the built-in AI: download one model, once. Uploading and answers need it."
+          : `Set up the built-in AI: a one-time ${gb} GB download. Uploading and answers need it.`;
       canDownload = !offline;
     }
-    $("p-ai").textContent = ai.missing === 0
-      ? `${ai.chat_label} (answers) and nomic-embed-text v1.5 (search), running inside the app.` +
+    $("p-ai").textContent = setUp
+      ? `${ready.map((m) => m.label).join(" and ")} (answers) and nomic-embed-text v1.5 (search), running inside the app.` +
         (phone ? "" : " Ollama models also appear in the chat list.")
-      : `Built-in models are not downloaded yet (${gb} GB).`;
+      : phone ? "No model downloaded yet: pick one below." : `Built-in models are not downloaded yet (${gb} GB).`;
   } else {
     canEmbed = ollamaEmbed;
     if (!names.length) banner = "Ollama mode: Ollama is not running on this computer. Start it, then reopen Profile or log in again.";
@@ -323,17 +328,20 @@ async function loadModels() {
   }
   $("ai-banner").hidden = !banner;
   $("ai-text").textContent = banner;
-  $("ai-download").hidden = !canDownload;
+  // Phones choose which model to download; the desktop has one.
+  $("ai-download").hidden = !canDownload || phone;
   $("ai-download").textContent = `Download ${gb} GB`;
+  $("ai-pick").replaceChildren(...(canDownload && phone ? ai.builtin.map((m) =>
+    button(`${modelName(m)} · ${((m.size + (ai.embed ? 0 : ai.embed_size)) / 1e9).toFixed(1)} GB`, "primary", (b) => downloadModel(m, b))) : []));
   for (const id of ["add", "add2"]) $(id).disabled = offline || !canEmbed;
 
   const sel = $("model");
   const keep = sel.value;
   sel.replaceChildren();
   if (mode === "builtin") {
-    // The default built-in model always shows; extra ones (the phone's fast model) once downloaded.
-    for (const m of ai.builtin.filter((m, i) => i === 0 || m.ready)) {
-      const o = el("option", "", `Built-in · ${m.label}${m.id === "builtin-fast" ? " · fast" : ""}`);
+    // Downloaded built-in models; before any is, the default (asking then says to set it up).
+    for (const m of ready.length ? ready : ai.builtin.slice(0, 1)) {
+      const o = el("option", "", `Built-in · ${modelName(m)}`);
       o.value = m.id; sel.append(o);
     }
   }
@@ -341,25 +349,31 @@ async function loadModels() {
   if (!sel.options.length) { const o = el("option", "", "No Ollama models"); o.value = ""; o.disabled = true; sel.append(o); }
   if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
   sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
-  renderExtraModels(mode === "builtin" && !ai.missing ? ai.builtin.slice(1) : []);
+  renderPhoneModels(phone && mode === "builtin" && !offline ? ai : null);
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
 }
 
 // Profile: optional extra built-in models (phones: Qwen3 0.6B, faster but less accurate).
-function renderExtraModels(models) {
-  $("p-extra").replaceChildren(...models.map((m) => {
+const modelName = (m) => m.label + (m.id === "builtin-fast" ? " · fast" : phone ? " · better answers" : "");
+async function downloadModel(m, btn) {
+  await run(btn, "Downloading…", async () => {
+    busy = true;
+    try { await invoke("ai_download", { model: m.id }); } finally { hideProgress(); }
+    say(`${m.label} is ready.`, true);
+    await loadModels();
+  });
+}
+// Profile on phones: each built-in model with its download button or "Downloaded".
+function renderPhoneModels(ai) {
+  const about = { "builtin": "better answers, slower", "builtin-fast": "answers about 3× sooner, less accurate" };
+  $("p-extra").replaceChildren(...(ai ? ai.builtin.map((m) => {
     const row = el("div", "extra-model");
-    row.append(el("span", "", `${m.label} · fast: answers about 3× sooner, less accurate.`));
-    if (m.ready) row.append(el("span", "muted small", "Downloaded · pick it above the question box"));
-    else row.append(button(`Download ${(m.size / 1e9).toFixed(1)} GB`, "", (b) => run(b, "Downloading…", async () => {
-      busy = true;
-      try { await invoke("ai_download", { model: m.id }); } finally { hideProgress(); }
-      say(`${m.label} is ready: choose it next to the question box.`, true);
-      await loadModels();
-    })));
+    row.append(el("span", "", `${m.label}: ${about[m.id] || ""}`));
+    if (m.ready) row.append(el("span", "muted small", "Downloaded"));
+    else row.append(button(`Download ${((m.size + (ai.embed ? 0 : ai.embed_size)) / 1e9).toFixed(1)} GB`, "", (b) => downloadModel(m, b)));
     return row;
-  }));
+  }) : []));
 }
 
 // ---------------------------------------------------------------- upload

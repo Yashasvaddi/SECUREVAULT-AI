@@ -368,7 +368,9 @@ html.mobile { background: #e9e8f8; }
 .mobile .choice[data-mode="ollama"], .mobile .segmented { display: none; }
 .mobile .choices { grid-template-columns: 1fr; }
 .mobile .ollama-only { display: none; }
-#p-extra:empty { display: none; }
+#p-extra:empty, #ai-pick:empty { display: none; }
+.mobile .ai-setup { flex-direction: column; align-items: stretch; }
+.mobile #ai-pick .btn { width: 100%; justify-content: center; }
 /* Phones, keyboard up (app.js sets html.typing): give the screen to the field being typed in. */
 .mobile.typing .sidebar, .mobile.typing #view-chat .upload, .mobile.typing .hero, .mobile.typing .aurora { display: none; }
 .mobile.typing .content { padding-bottom: 10px; }
