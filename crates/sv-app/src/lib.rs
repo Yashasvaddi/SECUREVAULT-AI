@@ -17,7 +17,9 @@ use sv_client::{
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_fs::FsExt;
 use tauri_plugin_opener::OpenerExt;
+use zeroize::Zeroizing;
 
 const VIEW_MAX: usize = 512 * 1024;
 
@@ -281,41 +283,61 @@ struct AddOutcome {
 
 #[tauri::command(async)]
 fn add_files(app: AppHandle, st: State<AppState>) -> Res<Vec<AddOutcome>> {
-    let Some(picked) = app
-        .dialog()
-        .file()
-        .set_title("Add documents to the vault")
+    let dialog = app.dialog().file().set_title("Add documents to the vault");
+    // Android's picker filters by MIME type and has no "All files": show everything there.
+    #[cfg(desktop)]
+    let dialog = dialog
         .add_filter(
             "Documents",
             &["pdf", "docx", "txt", "md", "markdown", "csv"],
         )
-        .add_filter("All files", &["*"])
-        .blocking_pick_files()
-    else {
+        .add_filter("All files", &["*"]);
+    let Some(picked) = dialog.blocking_pick_files() else {
         return Ok(Vec::new());
     };
-    let paths: Vec<PathBuf> = picked
-        .into_iter()
-        .filter_map(|p| p.into_path().ok())
-        .collect();
-    let total = paths.len();
+    let total = picked.len();
     with_vault(&st, |v| {
-        Ok(paths
-            .iter()
+        Ok(picked
+            .into_iter()
             .enumerate()
-            .map(|(i, p)| {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let added = v.add_file(p, &progress(&app, "upload", &name, i + 1, total));
+            .map(|(i, fp)| {
+                let link = fp.to_string();
+                let added = match fp.clone().into_path() {
+                    // Desktop: a real path (size-checked before it is read).
+                    Ok(path) => {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        let added =
+                            v.add_file(&path, &progress(&app, "upload", &name, i + 1, total));
+                        (name, added)
+                    }
+                    // Android: a content:// URI, readable only through the fs plugin.
+                    Err(_) => match app.fs().read(fp) {
+                        Ok(data) => {
+                            let data = Zeroizing::new(data);
+                            let name = sv_client::extract::upload_name(&link, &data);
+                            let added = v.add_bytes(
+                                &name,
+                                &data,
+                                &progress(&app, "upload", &name, i + 1, total),
+                            );
+                            (name, added)
+                        }
+                        Err(e) => (
+                            sv_client::extract::upload_name(&link, b""),
+                            Err(sv_client::Error(format!("could not read the file: {e}"))),
+                        ),
+                    },
+                };
                 match added {
-                    Ok(r) => AddOutcome {
+                    (name, Ok(r)) => AddOutcome {
                         name,
                         ok: true,
                         message: r.note,
                     },
-                    Err(e) => AddOutcome {
+                    (name, Err(e)) => AddOutcome {
                         name,
                         ok: false,
                         message: Some(e.to_string()),
@@ -500,6 +522,7 @@ fn glass(app: &AppHandle) {
 pub fn run() {
     let result = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init()) // Rust-side reads of picked files; no UI permissions
         .plugin(tauri_plugin_opener::init())
         .manage(AppState::default())
         .setup(|_app| {

@@ -16,6 +16,9 @@ sv-client = { path = "../sv-client" }
 # custom-protocol: embed ui/ in every build, so plain `cargo run` works without a dev server.
 tauri = { version = "2", features = ["custom-protocol"] }
 tauri-plugin-dialog = "2"
+# Reads picked files, including Android content:// URIs (the UI gets no fs permissions).
+tauri-plugin-fs = "2"
+zeroize.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tauri-plugin-opener = "2.7.3"

@@ -35,6 +35,61 @@ impl Kind {
     }
 }
 
+/// A file name for a picked file. `link` is a path or, on Android, a `content://` URI, which
+/// often carries the name (`…/document/primary%3ADownload%2Freport.pdf`) and sometimes does not
+/// (`…/document/msf%3A123`): then the type is told from the bytes and the name is generic.
+/// shortcut: Android's real display name needs a small Kotlin plugin; add it with mobile sign-in.
+pub fn upload_name(link: &str, data: &[u8]) -> String {
+    let decoded = percent_decode(link);
+    let last = decoded
+        .rsplit(['/', '\\', ':'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if Kind::of(last) != Kind::Other || has_extension(last) {
+        return last.to_string();
+    }
+    let ext = if data.starts_with(b"%PDF-") {
+        "pdf"
+    } else if data.starts_with(b"PK\x03\x04") && data.windows(5).any(|w| w == b"word/") {
+        "docx"
+    } else if std::str::from_utf8(data).is_ok() {
+        "txt"
+    } else {
+        "bin"
+    };
+    format!("Document from phone.{ext}")
+}
+
+fn has_extension(name: &str) -> bool {
+    matches!(name.rsplit_once('.'), Some((stem, ext))
+        if !stem.is_empty() && (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        match (
+            b[i],
+            b.get(i + 1).copied().and_then(hex),
+            b.get(i + 2).copied().and_then(hex),
+        ) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, _, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// The document's text, or `Ok(None)` for unsupported types.
 pub fn text(name: &str, data: &[u8]) -> Result<Option<String>> {
     match Kind::of(name) {
@@ -142,6 +197,46 @@ fn unescape(s: &str) -> String {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn upload_names() {
+        let n = |link: &str, data: &[u8]| upload_name(link, data);
+        assert_eq!(n(r"C:\Users\a\Notes.md", b"x"), "Notes.md");
+        assert_eq!(
+            n(
+                "content://com.android.externalstorage.documents/document/primary%3ADownload%2FTrip%20plan.pdf",
+                b""
+            ),
+            "Trip plan.pdf"
+        );
+        assert_eq!(
+            n(
+                "content://com.android.providers.downloads.documents/document/msf%3A1000000033",
+                b"%PDF-1.7"
+            ),
+            "Document from phone.pdf"
+        );
+        assert_eq!(
+            n(
+                "content://media/document/document%3A12",
+                b"PK\x03\x04....word/document.xml"
+            ),
+            "Document from phone.docx"
+        );
+        assert_eq!(
+            n("content://x/document/7", b"plain notes"),
+            "Document from phone.txt"
+        );
+        assert_eq!(
+            n("content://x/document/7", &[0xff, 0x00]),
+            "Document from phone.bin"
+        );
+        assert_eq!(
+            n("content://x/raw%3A%2Fstorage%2Fphoto.jpeg", b""),
+            "photo.jpeg"
+        );
+        assert_eq!(percent_decode("a%2Fb%zz%4"), "a/b%zz%4");
+    }
 
     #[test]
     fn kinds() {
