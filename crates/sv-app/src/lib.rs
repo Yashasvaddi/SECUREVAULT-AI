@@ -118,9 +118,11 @@ fn progress<'a>(
     }
 }
 
-/// Bring the app back in front of the browser after Google's sign-in page.
-fn focus(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
+/// Bring the app back in front of the browser after Google's sign-in page (desktop only:
+/// Android does not let an app bring itself to the front).
+fn focus(_app: &AppHandle) {
+    #[cfg(desktop)]
+    if let Some(w) = _app.get_webview_window("main") {
         let _ = w.unminimize();
         let _ = w.set_focus();
     }
