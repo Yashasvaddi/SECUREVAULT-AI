@@ -54,12 +54,35 @@ jobs:
           name: SecureVault-AI-setup
           path: C:\t\release\bundle\nsis\*-setup.exe
 
+  # A separate job, so a GitHub hiccup while publishing can be retried with
+  # "Re-run failed jobs" without rebuilding.
+  publish:
+    needs: windows
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: SecureVault-AI-setup
+          path: dist
+
       - name: Publish the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
         run: |
-          $setup = (Get-ChildItem "C:\t\release\bundle\nsis\*-setup.exe").FullName
-          $notes = "Download the setup file below, run it, and sign in with Google. On first use the app downloads its AI models (2.6 GB) or uses your Ollama. Windows may warn that the publisher is unknown (the installer is not code-signed yet): choose More info, then Run anyway."
-          gh release create $env:GITHUB_REF_NAME $setup --title "SecureVault AI $env:GITHUB_REF_NAME" --notes $notes
+          set -u
+          setup=$(ls dist/*-setup.exe)
+          notes="Download the setup file below, run it, and sign in with Google. On first use the app downloads its AI models (2.6 GB) or uses your Ollama. Windows may warn that the publisher is unknown (the installer is not code-signed yet): choose More info, then Run anyway."
+          # Reuse a release (or draft) left by an earlier, interrupted attempt.
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --draft --title "SecureVault AI $TAG" --notes "$notes"
+          fi
+          for i in 1 2 3 4 5; do
+            gh release upload "$TAG" "$setup" --clobber && break
+            [ "$i" = 5 ] && exit 1
+            echo "upload failed, retrying in $((i * 20)) s"; sleep $((i * 20))
+          done
+          gh release edit "$TAG" --draft=false --latest
