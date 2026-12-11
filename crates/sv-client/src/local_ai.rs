@@ -1,8 +1,9 @@
 //! Built-in AI: llama.cpp in this process (Vulkan GPU when there is one, else CPU).
 //! The app ships without models; `download` fetches them once, pinned by size + SHA-256.
 //!
-//! Embeddings: nomic-embed-text v1.5 (Q8_0). Chat: Qwen3-4B-Instruct-2507 (Q4_K_M).
-//! Both Apache-2.0.
+//! Embeddings: nomic-embed-text v1.5 (Q8_0), on every device so vectors match across them.
+//! Chat: Qwen3-4B-Instruct-2507 (Q4_K_M) on desktop; Qwen3-1.7B (Q4_K_M) on Android, where
+//! memory is tight. All Apache-2.0.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
@@ -41,6 +42,7 @@ pub const EMBED: ModelFile = ModelFile {
     sha256: "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7",
 };
 
+#[cfg(not(target_os = "android"))]
 pub const CHAT: ModelFile = ModelFile {
     label: "Qwen3 4B Instruct",
     file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
@@ -49,13 +51,30 @@ pub const CHAT: ModelFile = ModelFile {
     sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
 };
 
+#[cfg(target_os = "android")]
+pub const CHAT: ModelFile = PHONE_CHAT;
+
+/// The Android chat model (also compiled on desktop so its pin is tested everywhere).
+pub const PHONE_CHAT: ModelFile = ModelFile {
+    label: "Qwen3 1.7B",
+    file: "Qwen3-1.7B-Q4_K_M.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf",
+    size: 1_107_409_472,
+    sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+};
+
 /// Name stored in index records for vectors made by `EMBED`.
 pub const EMBED_MODEL: &str = "nomic-embed-text-v1.5";
 /// Chat model name the UI sends for the built-in model (anything else is an Ollama model).
 pub const BUILTIN: &str = "builtin";
 
 const EMBED_CTX: u32 = 2048;
-const CHAT_CTX: u32 = 8192;
+// Phones: half the context, so the KV cache stays near 0.5 GB (5 excerpts + answer fit).
+const CHAT_CTX: u32 = if cfg!(target_os = "android") {
+    4096
+} else {
+    8192
+};
 const MAX_ANSWER: usize = 1024;
 
 pub fn path(dir: &Path, m: &ModelFile) -> PathBuf {
@@ -277,7 +296,8 @@ pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
     let tmpl = model.chat_template(None).map_err(ai_err)?;
     let msgs = [
         LlamaChatMessage::new("system".into(), system.into()).map_err(ai_err)?,
-        LlamaChatMessage::new("user".into(), user.into()).map_err(ai_err)?,
+        // Qwen3 1.7B thinks out loud unless told not to; the 4B Instruct never does.
+        LlamaChatMessage::new("user".into(), no_think(user)).map_err(ai_err)?,
     ];
     let prompt = model
         .apply_chat_template(&tmpl, &msgs, true)
@@ -319,7 +339,27 @@ pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
         pos += 1;
         ctx.decode(&mut batch).map_err(ai_err)?;
     }
-    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+    Ok(strip_think(&String::from_utf8_lossy(&bytes)).to_string())
+}
+
+fn no_think(user: &str) -> String {
+    if cfg!(target_os = "android") {
+        format!("{user}\n/no_think")
+    } else {
+        user.to_string()
+    }
+}
+
+/// The answer without a leading `<think>…</think>` block (empty when thinking is off).
+fn strip_think(answer: &str) -> &str {
+    let a = answer.trim_start();
+    match a
+        .strip_prefix("<think>")
+        .and_then(|r| r.split_once("</think>"))
+    {
+        Some((_, rest)) => rest.trim(),
+        None => a.trim(),
+    }
 }
 
 #[cfg(test)]
@@ -349,8 +389,16 @@ mod tests {
     }
 
     #[test]
+    fn think_blocks_are_removed() {
+        assert_eq!(strip_think("<think>\n\n</think>\n\nAt 7 pm."), "At 7 pm.");
+        assert_eq!(strip_think("  <think>hmm</think>Yes"), "Yes");
+        assert_eq!(strip_think("No think here.\n"), "No think here.");
+        assert_eq!(strip_think("<think>never closed"), "<think>never closed");
+    }
+
+    #[test]
     fn pins_look_right() {
-        for m in [EMBED, CHAT] {
+        for m in [EMBED, CHAT, PHONE_CHAT] {
             assert_eq!(m.sha256.len(), 64);
             assert!(m.url.ends_with(m.file) && m.url.starts_with("https://huggingface.co/"));
         }

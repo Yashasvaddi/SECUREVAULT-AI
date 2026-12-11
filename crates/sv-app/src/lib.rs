@@ -395,6 +395,8 @@ struct AiStatus {
     chat: bool,
     /// Bytes still to download for both models.
     missing: u64,
+    /// The built-in chat model on this device (smaller on phones).
+    chat_label: &'static str,
 }
 
 #[tauri::command(async)]
@@ -428,6 +430,7 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
         embed,
         chat,
         missing,
+        chat_label: local_ai::CHAT.label,
     })
 }
 

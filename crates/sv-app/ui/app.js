@@ -280,6 +280,8 @@ async function loadModels() {
   document.querySelectorAll('input[name="ai-mode"]').forEach((r) => (r.checked = r.value === mode));
   const gb = (ai.missing / 1e9).toFixed(1);
   $("choice-size").textContent = ai.missing ? `One-time download · ${gb} GB` : "Already downloaded";
+  $("choice-desc").textContent = `${ai.chat_label} + nomic-embed-text, inside the app.` +
+    (document.documentElement.classList.contains("mobile") ? " Runs on this phone." : " Uses your GPU when there is one.");
 
   let banner = "", canDownload = false, canEmbed;
   if (mode === "builtin") {
@@ -291,7 +293,7 @@ async function loadModels() {
       canDownload = !offline;
     }
     $("p-ai").textContent = ai.missing === 0
-      ? "Qwen3 4B Instruct (answers) and nomic-embed-text v1.5 (search), running inside the app. Ollama models also appear in the chat list."
+      ? `${ai.chat_label} (answers) and nomic-embed-text v1.5 (search), running inside the app. Ollama models also appear in the chat list.`
       : `Built-in models are not downloaded yet (${gb} GB).`;
   } else {
     canEmbed = ollamaEmbed;
@@ -309,7 +311,7 @@ async function loadModels() {
   const sel = $("model");
   const keep = sel.value;
   sel.replaceChildren();
-  if (mode === "builtin") { const b = el("option", "", "Built-in · Qwen3 4B"); b.value = "builtin"; sel.append(b); }
+  if (mode === "builtin") { const b = el("option", "", "Built-in · " + ai.chat_label); b.value = "builtin"; sel.append(b); }
   for (const n of chat) { const o = el("option", "", "Ollama · " + n); o.value = n; sel.append(o); }
   if (!sel.options.length) { const o = el("option", "", "No Ollama models"); o.value = ""; o.disabled = true; sel.append(o); }
   if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
