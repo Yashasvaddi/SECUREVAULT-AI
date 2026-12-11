@@ -34,13 +34,13 @@ jobs:
           echo "NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
 
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: android-${{ hashFiles('Cargo.lock') }}
+          key: android-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
           restore-keys: android-
 
       - name: Build APK
@@ -51,6 +51,15 @@ jobs:
         run: |
           tauri android init --ci
           tauri android build --apk --target aarch64 --ci
+
+      # Saved right after the build, so a later failure (e.g. signing) still keeps it.
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: android-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
 
       - name: Sign APK
         env:
