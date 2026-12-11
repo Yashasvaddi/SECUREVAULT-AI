@@ -1,0 +1,1155 @@
+//! Vault operations, all on this computer: Google sign-in, unlocking with the vault
+//! password (or a remembered key), encrypted storage in the user's Google Drive, the
+//! encrypted append-only index, the encrypted profile, and ask. No server of our own.
+//!
+//! Salvage-base layout (bv = 1, document version = 1), all in the Drive folder
+//! "SecureVault AI" (`drive.file` scope):
+//! - `vault.sv`     = JSON {v, account_id, kdf, wrapped_amk_b64, profile_b64}: the AMK is
+//!   wrapped by the password KEK (Context::amk); the profile is
+//!   MetaKey.seal_meta(Context::meta(account, nil doc, 1, bv)).
+//! - `<doc_id>.sve` = DocKey.seal(Context::doc)                  (whole file)
+//! - `index.sv`     = append-only, framed `u32_be(len) ‖ record`, where
+//!   `record = doc_id (16) ‖ op (1: add, 2: delete) ‖ wrapped EmbKey ‖ EmbKey.seal(Context::emb(doc, op))`.
+//!   An add record holds JSON {name, size, mime, created, wk_doc, model, chunks:[{text, vec}]};
+//!   a delete record holds "del". The client keeps a byte-for-byte copy of this (encrypted)
+//!   file as its local vector store and re-downloads it when Drive's version changes.
+//!
+//! Deleting a document removes it everywhere: the `.sve` is deleted from Drive (permanently,
+//! not to the bin), then the index is rewritten without the document's records (its text
+//! and embeddings), Drive's older revisions of the index are deleted, and the local copy
+//! is overwritten. A delete marker is appended first, so an interrupted rewrite still hides
+//! the document and the next sync finishes the clean-up.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use base64ct::{Base64, Encoding};
+use serde::{Deserialize, Serialize};
+use sv_core::envelope::STREAM_MAX_PLAINTEXT;
+use sv_core::keys::WRAPPED_KEY_LEN;
+use sv_core::{
+    AccountId, AccountMasterKey, Context, DocId, DocKey, EmbKey, KdfLimits, KdfSpec, MetaKey,
+    Passphrase, WrappedKey, derive_passphrase_keys,
+};
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use crate::drive::{DEFAULT_DRIVE, Drive, DriveFile};
+use crate::extract::{self, Kind};
+use crate::google::{self, GoogleConfig};
+use crate::local_ai;
+use crate::rag::{self, DEFAULT_OLLAMA, Ollama};
+use crate::{Error, Result, err, new_uuid};
+
+const BV: u64 = 1;
+const VER: u64 = 1;
+const OP_ADD: u8 = 1;
+const OP_DEL: u8 = 2;
+const HEADER: usize = 17; // doc_id (16) + op (1)
+const MAX_RECORD_PLAINTEXT: u64 = 64 * 1024 * 1024;
+const MAX_INDEX: u64 = 190 * 1024 * 1024;
+const MAX_BUNDLE: u64 = 64 * 1024;
+const KEYRING_SERVICE: &str = "SecureVault AI";
+const BUNDLE_NAME: &str = "vault.sv";
+const INDEX_NAME: &str = "index.sv";
+const DOC_SUFFIX: &str = ".sve";
+const MAX_PROFILE_FIELD: usize = 200;
+
+/// Progress callback: (stage, percent for stages that have one). Stages, in order:
+/// upload: extracting, chunking, embedding, encrypting, uploading (%), indexing;
+/// read: downloading (%), decrypting.
+pub type Progress<'a> = &'a dyn Fn(&'static str, Option<u8>);
+
+/// What the client talks to: Google (sign-in + Drive), the built-in AI and an optional local Ollama.
+#[derive(Debug, Clone)]
+pub struct Endpoints {
+    pub google: GoogleConfig,
+    pub drive: String,
+    pub ollama: String,
+    /// Folder of the built-in AI models. `None`: embeddings come from Ollama (tests, dev).
+    pub models: Option<PathBuf>,
+}
+
+impl Endpoints {
+    pub fn new(google: GoogleConfig) -> Self {
+        Self {
+            google,
+            drive: DEFAULT_DRIVE.to_string(),
+            ollama: DEFAULT_OLLAMA.to_string(),
+            models: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- device state
+
+/// This device's settings (`device.json` in the app data folder). No secrets.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Device {
+    #[serde(default)]
+    pub last_email: Option<String>,
+    /// The vault last opened here: the one offline unlock opens.
+    #[serde(default)]
+    pub last_account: Option<String>,
+}
+
+impl Device {
+    pub fn load(dir: &Path) -> Self {
+        std::fs::read(dir.join("device.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        write_atomic(&dir.join("device.json"), &serde_json::to_vec_pretty(self)?)
+    }
+}
+
+fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- remember this device (D2)
+
+fn keyring_entry(account_id: &str) -> Result<keyring::Entry> {
+    keyring::Entry::new(KEYRING_SERVICE, account_id)
+        .map_err(|e| Error(format!("Credential Manager: {e}")))
+}
+
+fn remember_store(account_id: &str, amk: &AccountMasterKey) -> Result<()> {
+    keyring_entry(account_id)?
+        .set_secret(amk.export_for_os_store().as_slice())
+        .map_err(|e| Error(format!("could not remember this device: {e}")))
+}
+
+fn remember_load(account_id: &str) -> Option<AccountMasterKey> {
+    let mut v = keyring_entry(account_id).ok()?.get_secret().ok()?;
+    let mut b = Zeroizing::new([0u8; 32]);
+    let ok = v.len() == 32;
+    if ok {
+        b.copy_from_slice(&v);
+    }
+    zeroize::Zeroize::zeroize(&mut v);
+    ok.then(|| AccountMasterKey::import_from_os_store(&b))
+}
+
+fn remember_forget(account_id: &str) {
+    if let Ok(e) = keyring_entry(account_id) {
+        let _ = e.delete_credential();
+    }
+}
+
+// ---------------------------------------------------------------- data types
+
+#[derive(Serialize, Deserialize)]
+struct EmbChunk {
+    text: String,
+    vec: Vec<f32>,
+}
+
+/// Plaintext of an add record: the document's metadata, its wrapped key and its chunks.
+#[derive(Serialize, Deserialize)]
+struct AddBlob {
+    name: String,
+    size: u64,
+    mime: String,
+    created: i64,
+    wk_doc: String,
+    model: String,
+    chunks: Vec<EmbChunk>,
+}
+
+/// The user's profile. Sealed on this device; the server stores only ciphertext.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Profile {
+    pub display_name: String,
+    pub email: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DocInfo {
+    pub doc_id: String,
+    pub name: String,
+    pub size: u64,
+    pub mime: String,
+    pub created: i64,
+    pub chunks: usize,
+    /// "text", "pdf", "docx" or "other".
+    pub kind: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AddResult {
+    pub doc: DocInfo,
+    /// Why the document was stored but not searchable, if it is not.
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Source {
+    pub doc_id: String,
+    pub name: String,
+    pub score: f32,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Answer {
+    pub answer: String,
+    pub sources: Vec<Source>,
+}
+
+struct Chunk {
+    doc: Uuid,
+    text: String,
+    vec: Vec<f32>,
+}
+
+#[derive(Clone)]
+struct Record {
+    doc: Uuid,
+    op: u8,
+    raw: Vec<u8>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct IndexState {
+    file_id: String,
+    version: u64,
+}
+
+/// The vault bundle, `vault.sv` in Drive. Readable by anyone with Drive access; the
+/// account key inside is wrapped by the password-derived key.
+#[derive(Clone, Serialize, Deserialize)]
+struct Bundle {
+    v: u32,
+    account_id: String,
+    kdf: String,
+    wrapped_amk_b64: String,
+    #[serde(default)]
+    profile_b64: Option<String>,
+}
+
+/// Signed in with Google; the vault is still locked.
+#[derive(Clone)]
+pub struct Session {
+    dir: PathBuf,
+    ep: Endpoints,
+    drive: Drive,
+    email: String,
+    refresh_token: Zeroizing<String>,
+    token: RefCell<Option<(String, Instant)>>,
+    folder: Option<String>,
+    /// `vault.sv` and its contents, if this Google account has a vault.
+    bundle: Option<(DriveFile, Bundle)>,
+    /// No internet: unlocked from this device's copy of `vault.sv`; Drive is unreachable.
+    offline: bool,
+}
+
+/// This device's copy of the vault bundle, for offline unlock (`accounts/<id>/vault.json`).
+#[derive(Serialize, Deserialize)]
+struct OfflineCopy {
+    email: String,
+    bundle: Bundle,
+}
+
+const OFFLINE: &str = "you are offline: connect to the internet and continue with Google to upload, view or change files";
+
+/// Result of a Google sign-in.
+pub enum SignIn {
+    /// This device remembers the vault key.
+    Unlocked(Box<Vault>),
+    /// Ask for the vault password (`has_vault`), or for a new one to create the vault.
+    Locked(Box<Session>),
+}
+
+pub struct Vault {
+    s: Session,
+    folder: String,
+    bundle_file: DriveFile,
+    bundle: Bundle,
+    dir: PathBuf,
+    acc: AccountId,
+    account_id: String,
+    amk: AccountMasterKey,
+    meta_key: MetaKey,
+    /// doc_id → its `.sve` file in Drive.
+    files: HashMap<String, DriveFile>,
+    index_file: Option<DriveFile>,
+    docs: Vec<DocInfo>,
+    wk_docs: HashMap<String, String>,
+    chunks: Vec<Chunk>,
+    records: Vec<Record>,
+    ollama: Ollama,
+    /// Problems found while loading (undecryptable or missing documents, index damage).
+    pub warnings: Vec<String>,
+}
+
+fn b64(b: &[u8]) -> String {
+    Base64::encode_string(b)
+}
+
+fn unb64(s: &str) -> Result<Vec<u8>> {
+    Base64::decode_vec(s).map_err(|_| Error("invalid base64".into()))
+}
+
+pub(crate) fn ext_of(name: &str) -> String {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+fn mime_of(ext: &str) -> &'static str {
+    match ext {
+        "txt" => "text/plain",
+        "md" | "markdown" => "text/markdown",
+        "csv" => "text/csv",
+        "pdf" => "application/pdf",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        _ => "application/octet-stream",
+    }
+}
+
+fn now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+fn parse_acc(s: &str) -> Result<AccountId> {
+    Uuid::parse_str(s)
+        .map(AccountId)
+        .map_err(|_| Error("invalid account id".into()))
+}
+
+fn frame(rec: &[u8]) -> Result<Vec<u8>> {
+    let n = u32::try_from(rec.len()).map_err(|_| Error("index record too large".into()))?;
+    let mut out = n.to_be_bytes().to_vec();
+    out.extend_from_slice(rec);
+    Ok(out)
+}
+
+impl Session {
+    pub fn email(&self) -> &str {
+        &self.email
+    }
+
+    /// Whether this Google account already has a vault (else: create one).
+    pub fn has_vault(&self) -> bool {
+        self.bundle.is_some()
+    }
+
+    pub fn offline(&self) -> bool {
+        self.offline
+    }
+
+    fn tok(&self) -> Result<String> {
+        if self.offline {
+            return err(OFFLINE);
+        }
+        if let Some((t, until)) = &*self.token.borrow()
+            && Instant::now() < *until
+        {
+            return Ok(t.clone());
+        }
+        let (t, secs) = google::refresh(&self.ep.google, &self.refresh_token)?;
+        self.token.replace(Some((
+            t.clone(),
+            Instant::now() + Duration::from_secs(secs.saturating_sub(60)),
+        )));
+        Ok(t)
+    }
+
+    /// Unlock with the vault password.
+    pub fn unlock(&self, password: &str, remember: bool) -> Result<Vault> {
+        let Some((_, b)) = &self.bundle else {
+            return err("this Google account has no vault yet: create one");
+        };
+        let pass = Passphrase::new(password)?;
+        let acc = parse_acc(&b.account_id)?;
+        let spec = KdfSpec::from_json(&b.kdf)?; // policy-checked before any Argon2id run
+        let kek = derive_passphrase_keys(&pass, &spec, &KdfLimits::DEFAULT)?.kek;
+        let w = WrappedKey::from_bytes(&unb64(&b.wrapped_amk_b64)?)?;
+        let amk = kek
+            .unwrap_amk(&Context::amk(&acc, BV)?, &w)
+            .map_err(|_| Error("wrong password".into()))?;
+        drop(kek);
+        self.clone().open(amk, Some(remember))
+    }
+
+    /// Create a new vault for this Google account, protected by `password`.
+    pub fn create(&self, password: &str, remember: bool) -> Result<Vault> {
+        if self.bundle.is_some() {
+            return err("this Google account already has a vault: unlock it with its password");
+        }
+        let pass = Passphrase::new(password)?;
+        let tok = self.tok()?;
+        let mut s = self.clone();
+        // Look again: another device may have created the vault since this sign-in.
+        let folder = match s.drive.find_folder(&tok)? {
+            Some(f) => {
+                let list = s.drive.list(&tok, &f)?;
+                if list.iter().any(|x| x.name == BUNDLE_NAME) {
+                    return err(
+                        "this Google account already has a vault: continue with Google again and unlock it",
+                    );
+                }
+                // Documents without a vault.sv cannot be decrypted by a new vault: refuse
+                // rather than silently orphaning them.
+                if list.iter().any(|x| x.name.ends_with(DOC_SUFFIX)) {
+                    return err(
+                        "your Drive folder \"SecureVault AI\" holds documents but no vault.sv: restore vault.sv from Drive's trash, or move the folder away to start over",
+                    );
+                }
+                f
+            }
+            None => s.drive.create_folder(&tok)?,
+        };
+        let acc = AccountId(new_uuid()?);
+        let spec = KdfSpec::for_new_vault()?;
+        let kek = derive_passphrase_keys(&pass, &spec, &KdfLimits::DEFAULT)?.kek;
+        let amk = AccountMasterKey::generate()?;
+        let b = Bundle {
+            v: 1,
+            account_id: acc.0.to_string(),
+            kdf: spec.to_json()?,
+            wrapped_amk_b64: b64(kek.wrap_amk(&Context::amk(&acc, BV)?, &amk)?.as_bytes()),
+            profile_b64: None,
+        };
+        drop(kek);
+        let f = s.drive.create(
+            &tok,
+            &folder,
+            BUNDLE_NAME,
+            &serde_json::to_vec(&b)?,
+            &|_| {},
+        )?;
+        s.folder = Some(folder);
+        s.bundle = Some((f, b));
+        s.open(amk, Some(remember))
+    }
+
+    /// `remember`: Some(on) to set "remember this device", None to leave it as is.
+    fn open(self, amk: AccountMasterKey, remember: Option<bool>) -> Result<Vault> {
+        let (Some(folder), Some((bundle_file, bundle))) =
+            (self.folder.clone(), self.bundle.clone())
+        else {
+            return err("no vault");
+        };
+        let account_id = bundle.account_id.clone();
+        if !self.offline {
+            // Keep a copy for offline unlock and note which vault this device last opened.
+            let copy = OfflineCopy {
+                email: self.email.clone(),
+                bundle: bundle.clone(),
+            };
+            let acct_dir = self.dir.join("accounts").join(&account_id);
+            write_atomic(&acct_dir.join("vault.json"), &serde_json::to_vec(&copy)?)?;
+            let mut device = Device::load(&self.dir);
+            device.last_account = Some(account_id.clone());
+            device.save(&self.dir)?;
+        }
+        match remember {
+            Some(true) => remember_store(&account_id, &amk)?,
+            Some(false) => remember_forget(&account_id),
+            None => {}
+        }
+        let mut v = Vault {
+            dir: self.dir.join("accounts").join(&account_id),
+            acc: parse_acc(&account_id)?,
+            meta_key: amk.meta_key()?,
+            ollama: Ollama::new(&self.ep.ollama)?,
+            s: self,
+            folder,
+            bundle_file,
+            bundle,
+            account_id,
+            amk,
+            files: HashMap::new(),
+            index_file: None,
+            docs: Vec::new(),
+            wk_docs: HashMap::new(),
+            chunks: Vec::new(),
+            records: Vec::new(),
+            warnings: Vec::new(),
+        };
+        // A Drive problem must not lock the user out: show it as a warning.
+        if let Err(e) = v.refresh() {
+            v.warnings.push(format!("Google Drive: {e}"));
+        }
+        Ok(v)
+    }
+}
+
+impl Vault {
+    /// Sign in with Google (in the browser) and find this account's vault in Drive.
+    /// On a device that remembers the vault key, this unlocks it.
+    pub fn google(
+        dir: &Path,
+        ep: &Endpoints,
+        open_url: &dyn Fn(&str) -> Result<()>,
+    ) -> Result<SignIn> {
+        let g = google::sign_in(&ep.google, open_url)?;
+        let drive = Drive::new(&ep.drive)?;
+        let tok = g.access_token.clone();
+        let folder = drive.find_folder(&tok)?;
+        let bundle = match &folder {
+            None => None,
+            Some(f) => match drive
+                .list(&tok, f)?
+                .into_iter()
+                .find(|x| x.name == BUNDLE_NAME)
+            {
+                None => None,
+                Some(file) => {
+                    if file.size > MAX_BUNDLE {
+                        return err("vault.sv in Drive is too large");
+                    }
+                    let b: Bundle = serde_json::from_slice(&drive.download(
+                        &tok,
+                        &file.id,
+                        file.size,
+                        &|_| {},
+                    )?)
+                    .map_err(|_| Error("vault.sv in Drive is damaged".into()))?;
+                    Some((file, b))
+                }
+            },
+        };
+        let mut device = Device::load(dir);
+        device.last_email = Some(g.email.clone());
+        device.save(dir)?;
+        let s = Session {
+            dir: dir.to_path_buf(),
+            ep: ep.clone(),
+            drive,
+            email: g.email,
+            refresh_token: Zeroizing::new(g.refresh_token),
+            token: RefCell::new(Some((
+                tok,
+                Instant::now() + Duration::from_secs(g.expires_in.saturating_sub(60)),
+            ))),
+            folder,
+            bundle,
+            offline: false,
+        };
+        if let Some(amk) = s
+            .bundle
+            .as_ref()
+            .and_then(|(_, b)| remember_load(&b.account_id))
+        {
+            return Ok(SignIn::Unlocked(Box::new(s.open(amk, None)?)));
+        }
+        Ok(SignIn::Locked(Box::new(s)))
+    }
+
+    /// Open the vault this device last used, without internet: from the local copy of
+    /// `vault.sv`. Unlocks at once on a remembered device; otherwise ask for the password.
+    pub fn offline(dir: &Path, ep: &Endpoints) -> Result<SignIn> {
+        let none = || {
+            Error("no vault has been opened on this device yet: connect to the internet and continue with Google".into())
+        };
+        let account_id = Device::load(dir).last_account.ok_or_else(none)?;
+        let bytes = std::fs::read(dir.join("accounts").join(&account_id).join("vault.json"))
+            .map_err(|_| none())?;
+        let copy: OfflineCopy = serde_json::from_slice(&bytes)
+            .map_err(|_| Error("this device's vault copy is damaged".into()))?;
+        if copy.bundle.account_id != account_id {
+            return Err(none());
+        }
+        let s = Session {
+            dir: dir.to_path_buf(),
+            ep: ep.clone(),
+            drive: Drive::new(&ep.drive)?,
+            email: copy.email,
+            refresh_token: Zeroizing::new(String::new()),
+            token: RefCell::new(None),
+            folder: Some(String::new()),
+            bundle: Some((DriveFile::default(), copy.bundle)),
+            offline: true,
+        };
+        if let Some(amk) = remember_load(&account_id) {
+            return Ok(SignIn::Unlocked(Box::new(s.open(amk, None)?)));
+        }
+        Ok(SignIn::Locked(Box::new(s)))
+    }
+
+    /// The Google account whose vault this device can open offline, if any.
+    pub fn offline_available(dir: &Path) -> Option<String> {
+        let id = Device::load(dir).last_account?;
+        let b = std::fs::read(dir.join("accounts").join(id).join("vault.json")).ok()?;
+        serde_json::from_slice::<OfflineCopy>(&b)
+            .ok()
+            .map(|c| c.email)
+    }
+
+    pub fn email(&self) -> &str {
+        &self.s.email
+    }
+
+    pub fn offline_mode(&self) -> bool {
+        self.s.offline
+    }
+
+    pub fn docs(&self) -> &[DocInfo] {
+        &self.docs
+    }
+
+    /// Switch between the built-in models (`Some(models folder)`) and Ollama (`None`).
+    pub fn set_models(&mut self, dir: Option<PathBuf>) {
+        self.s.ep.models = dir;
+    }
+
+    pub fn remembered(&self) -> bool {
+        remember_load(&self.account_id).is_some()
+    }
+
+    pub fn set_remembered(&self, on: bool) -> Result<()> {
+        if on {
+            remember_store(&self.account_id, &self.amk)
+        } else {
+            remember_forget(&self.account_id);
+            Ok(())
+        }
+    }
+
+    /// Lock the vault. Keys are wiped when the vault is dropped.
+    pub fn logout(self) {}
+
+    // ------------------------------------------------------------ profile
+
+    fn profile_ctx(&self) -> Result<Context> {
+        Ok(Context::meta(&self.acc, &DocId(Uuid::nil()), 1, BV)?)
+    }
+
+    pub fn profile(&self) -> Result<Profile> {
+        match &self.bundle.profile_b64 {
+            None => Ok(Profile::default()),
+            Some(sealed) => {
+                let pt = self
+                    .meta_key
+                    .open_meta(&self.profile_ctx()?, &unb64(sealed)?)?;
+                Ok(serde_json::from_slice(&pt)?)
+            }
+        }
+    }
+
+    /// Seal the profile into `vault.sv` in Drive.
+    pub fn save_profile(&mut self, p: &Profile) -> Result<()> {
+        let p = Profile {
+            display_name: p.display_name.trim().to_string(),
+            email: p.email.trim().to_string(),
+        };
+        if p.display_name.chars().count() > MAX_PROFILE_FIELD
+            || p.email.chars().count() > MAX_PROFILE_FIELD
+        {
+            return err("name and email must be at most 200 characters");
+        }
+        if !p.email.is_empty() && !p.email.contains('@') {
+            return err("that email address does not look right");
+        }
+        let sealed = self
+            .meta_key
+            .seal_meta(&self.profile_ctx()?, &serde_json::to_vec(&p)?)?;
+        let mut b = self.bundle.clone();
+        b.profile_b64 = Some(b64(&sealed));
+        let f = self.s.drive.update(
+            &self.s.tok()?,
+            &self.bundle_file.id,
+            &serde_json::to_vec(&b)?,
+        )?;
+        (self.bundle, self.bundle_file) = (b, f);
+        let copy = OfflineCopy {
+            email: self.s.email.clone(),
+            bundle: self.bundle.clone(),
+        };
+        write_atomic(&self.dir.join("vault.json"), &serde_json::to_vec(&copy)?)
+    }
+
+    // ------------------------------------------------------------ Drive plumbing
+
+    /// List the Drive folder: remembers the `.sve` files and the index file.
+    fn list_drive(&mut self, tok: &str) -> Result<()> {
+        let list = self.s.drive.list(tok, &self.folder)?;
+        self.files = list
+            .iter()
+            .filter_map(|f| Some((f.name.strip_suffix(DOC_SUFFIX)?.to_string(), f.clone())))
+            .collect();
+        let mut idx: Vec<DriveFile> = list.into_iter().filter(|f| f.name == INDEX_NAME).collect();
+        idx.sort_by_key(|f| std::cmp::Reverse(f.size));
+        if idx.len() > 1 {
+            self.warnings
+                .push("Drive holds more than one index.sv: using the largest".into());
+        }
+        self.index_file = idx.into_iter().next();
+        Ok(())
+    }
+
+    fn index_paths(&self) -> (PathBuf, PathBuf) {
+        (self.dir.join("index.log"), self.dir.join("index.json"))
+    }
+
+    /// The index bytes: the local copy if Drive's version matches, else a fresh download.
+    fn sync_index(&self, tok: &str) -> Result<Vec<u8>> {
+        let (log_path, state_path) = self.index_paths();
+        let Some(f) = &self.index_file else {
+            return Ok(Vec::new());
+        };
+        if f.size > MAX_INDEX {
+            return err("the index in Drive is too large");
+        }
+        let want = IndexState {
+            file_id: f.id.clone(),
+            version: f.version,
+        };
+        let have = std::fs::read(&state_path)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<IndexState>(&b).ok());
+        if have.as_ref() == Some(&want)
+            && let Ok(local) = std::fs::read(&log_path)
+            && local.len() as u64 == f.size
+        {
+            return Ok(local);
+        }
+        let data = self.s.drive.download(tok, &f.id, f.size, &|_| {})?;
+        self.save_index_copy(&data, f)?;
+        Ok(data)
+    }
+
+    fn save_index_copy(&self, data: &[u8], f: &DriveFile) -> Result<()> {
+        let (log_path, state_path) = self.index_paths();
+        write_atomic(&log_path, data)?;
+        write_atomic(
+            &state_path,
+            &serde_json::to_vec(&IndexState {
+                file_id: f.id.clone(),
+                version: f.version,
+            })?,
+        )
+    }
+
+    /// Append one record to the index in Drive.
+    // shortcut: Drive has no compare-and-swap, so two devices appending at the same moment
+    // can drop one record; upgrade to per-device index files if several devices upload at once.
+    fn append(&mut self, rec: &[u8]) -> Result<()> {
+        let tok = self.s.tok()?;
+        self.list_drive(&tok)?; // pick up other devices' appends first
+        let mut log = self.sync_index(&tok)?;
+        log.extend_from_slice(&frame(rec)?);
+        let f = match &self.index_file {
+            Some(f) => self.s.drive.update(&tok, &f.id, &log)?,
+            None => {
+                let folder = self.folder.clone();
+                self.s
+                    .drive
+                    .create(&tok, &folder, INDEX_NAME, &log, &|_| {})?
+            }
+        };
+        self.save_index_copy(&log, &f)?;
+        self.index_file = Some(f);
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ loading
+
+    /// Re-list Drive, bring the local index copy up to date and rebuild the document list
+    /// and the in-memory search index.
+    pub fn refresh(&mut self) -> Result<()> {
+        self.warnings.clear();
+        (self.files, self.index_file, self.records) = (HashMap::new(), None, Vec::new());
+        (self.docs, self.wk_docs, self.chunks) = (Vec::new(), HashMap::new(), Vec::new());
+        if self.s.offline {
+            // The local copy of the index is all there is; trust its document list.
+            let log = std::fs::read(self.index_paths().0).unwrap_or_default();
+            self.load_index(&log);
+            return Ok(());
+        }
+        let tok = self.s.tok()?;
+        self.list_drive(&tok)?;
+        let log = self.sync_index(&tok)?;
+        self.load_index(&log);
+        self.maybe_compact(&tok);
+        Ok(())
+    }
+
+    fn load_index(&mut self, log: &[u8]) {
+        let mut records = Vec::new();
+        let mut i = 0usize;
+        while i + 4 <= log.len() {
+            let n = u32::from_be_bytes([log[i], log[i + 1], log[i + 2], log[i + 3]]) as usize;
+            let Some(raw) = log.get(i + 4..i + 4 + n) else {
+                break;
+            };
+            i += 4 + n;
+            if raw.len() < HEADER + WRAPPED_KEY_LEN {
+                self.warnings.push("index: a record is too short".into());
+                continue;
+            }
+            let doc = Uuid::from_slice(&raw[..16]).unwrap_or_default();
+            records.push(Record {
+                doc,
+                op: raw[16],
+                raw: raw.to_vec(),
+            });
+        }
+        if i != log.len() {
+            self.warnings
+                .push("index: the file ends with a partial record".into());
+        }
+
+        // The latest record per document wins; a delete hides earlier adds.
+        let (mut docs, mut wk, mut chunks) = (Vec::new(), HashMap::new(), Vec::new());
+        let mut latest = latest(&records);
+        latest.sort_unstable_by_key(|&(_, k)| k);
+        for (doc, k) in latest {
+            let r = &records[k];
+            if r.op != OP_ADD {
+                continue;
+            }
+            let id = doc.to_string();
+            if !self.s.offline && !self.files.contains_key(&id) {
+                self.warnings
+                    .push(format!("document {id} is in the index but not in Drive"));
+                continue;
+            }
+            match self.open_add(r) {
+                Ok(b) => {
+                    docs.push(DocInfo {
+                        doc_id: id.clone(),
+                        kind: Kind::of(&b.name).as_str(),
+                        name: b.name,
+                        size: b.size,
+                        mime: b.mime,
+                        created: b.created,
+                        chunks: b.chunks.len(),
+                    });
+                    wk.insert(id, b.wk_doc);
+                    chunks.extend(b.chunks.into_iter().map(|c| Chunk {
+                        doc,
+                        text: c.text,
+                        vec: c.vec,
+                    }));
+                }
+                Err(e) => self.warnings.push(format!("index record for {doc}: {e}")),
+            }
+        }
+        docs.sort_by_key(|d| std::cmp::Reverse(d.created));
+        (self.docs, self.wk_docs, self.chunks, self.records) = (docs, wk, chunks, records);
+    }
+
+    fn open_add(&self, r: &Record) -> Result<AddBlob> {
+        let doc = DocId(r.doc);
+        let ver = u64::from(r.op);
+        let wk = WrappedKey::from_bytes(&r.raw[HEADER..HEADER + WRAPPED_KEY_LEN])?;
+        let key = self
+            .amk
+            .unwrap_emb_key(&Context::wrap_emb(&self.acc, &doc, ver, BV)?, &wk)?;
+        let env = &r.raw[HEADER + WRAPPED_KEY_LEN..];
+        let pt = key.open_bytes(
+            &Context::emb(&self.acc, &doc, ver)?,
+            env,
+            MAX_RECORD_PLAINTEXT,
+        )?;
+        Ok(serde_json::from_slice(&pt)?)
+    }
+
+    fn seal_record(&self, doc: Uuid, op: u8, plaintext: &[u8]) -> Result<Vec<u8>> {
+        let d = DocId(doc);
+        let ver = u64::from(op);
+        let key = EmbKey::generate()?;
+        let wk = self
+            .amk
+            .wrap_emb_key(&Context::wrap_emb(&self.acc, &d, ver, BV)?, &key)?;
+        let env = key.seal_bytes(&Context::emb(&self.acc, &d, ver)?, plaintext)?;
+        let mut rec = Vec::with_capacity(HEADER + WRAPPED_KEY_LEN + env.len());
+        rec.extend_from_slice(doc.as_bytes());
+        rec.push(op);
+        rec.extend_from_slice(wk.as_bytes());
+        rec.extend_from_slice(&env);
+        Ok(rec)
+    }
+
+    /// Rewrite the index without dead records when deletes pile up. Best effort.
+    /// During a sync: finish any clean-up an interrupted delete left behind.
+    fn maybe_compact(&mut self, tok: &str) {
+        if let Err(e) = self.compact(tok) {
+            self.warnings.push(format!(
+                "could not clean deleted documents from the index: {e}"
+            ));
+        }
+    }
+
+    /// Rewrite the index with only the live documents' records, here and in Drive, then
+    /// delete Drive's older revisions of it: deleted documents' text and embeddings must
+    /// not survive anywhere.
+    fn compact(&mut self, tok: &str) -> Result<()> {
+        let mut live: Vec<usize> = latest(&self.records)
+            .into_iter()
+            .map(|(_, k)| k)
+            .filter(|&k| self.records[k].op == OP_ADD)
+            .collect();
+        let Some(idx) = self.index_file.clone() else {
+            return Ok(());
+        };
+        if live.len() == self.records.len() {
+            return Ok(());
+        }
+        live.sort_unstable();
+        let mut log = Vec::new();
+        for k in &live {
+            log.extend_from_slice(&frame(&self.records[*k].raw)?);
+        }
+        let f = self.s.drive.update(tok, &idx.id, &log)?;
+        self.save_index_copy(&log, &f)?;
+        self.records = live.into_iter().map(|k| self.records[k].clone()).collect();
+        self.index_file = Some(f);
+        self.s.drive.purge_old_revisions(tok, &idx.id)
+    }
+
+    // ------------------------------------------------------------ documents
+
+    /// Read, extract, chunk, embed, encrypt and upload a file.
+    pub fn add_file(&mut self, path: &Path, progress: Progress) -> Result<AddResult> {
+        let size = std::fs::metadata(path)?.len();
+        if size > STREAM_MAX_PLAINTEXT {
+            return err("file is larger than 100 MiB");
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("document")
+            .to_string();
+        let data = Zeroizing::new(std::fs::read(path)?);
+        self.add_bytes(&name, &data, progress)
+    }
+
+    pub fn add_bytes(&mut self, name: &str, data: &[u8], progress: Progress) -> Result<AddResult> {
+        if data.len() as u64 > STREAM_MAX_PLAINTEXT {
+            return err("file is larger than 100 MiB");
+        }
+
+        // 1. extract, chunk and embed, all on this device
+        let mut note = None;
+        let mut emb = Vec::new();
+        progress("extracting", None);
+        match extract::text(name, data) {
+            Ok(None) => {
+                note =
+                    Some("stored; only TXT, MD, CSV, PDF and DOCX files are searchable".to_string())
+            }
+            Err(e) => note = Some(format!("stored but not searchable: {e}")),
+            Ok(Some(text)) => {
+                progress("chunking", None);
+                let texts = rag::chunk(&text);
+                if texts.is_empty() {
+                    note = Some("stored; the document has no text".to_string());
+                } else {
+                    progress("embedding", None);
+                    match self.embed("search_document: ", &texts) {
+                        Ok(vecs) => {
+                            emb = texts
+                                .into_iter()
+                                .zip(vecs)
+                                .map(|(text, vec)| EmbChunk { text, vec })
+                                .collect();
+                        }
+                        Err(e) => note = Some(format!("stored but not searchable: {e}")),
+                    }
+                }
+            }
+        }
+
+        // 2. encrypt the document, and its metadata + chunks as one index record
+        progress("encrypting", None);
+        let id = new_uuid()?;
+        let doc = DocId(id);
+        let dk = DocKey::generate()?;
+        let doc_env = dk.seal_bytes(&Context::doc(&self.acc, &doc, VER)?, data)?;
+        let wk_doc = b64(self
+            .amk
+            .wrap_doc_key(&Context::wrap_doc(&self.acc, &doc, VER, BV)?, &dk)?
+            .as_bytes());
+        drop(dk);
+        let blob = Zeroizing::new(serde_json::to_vec(&AddBlob {
+            name: name.to_string(),
+            size: data.len() as u64,
+            mime: mime_of(&ext_of(name)).to_string(),
+            created: i64::try_from(now()).unwrap_or(0),
+            wk_doc,
+            model: self.embed_model().to_string(),
+            chunks: emb,
+        })?);
+        let rec = self.seal_record(id, OP_ADD, &blob)?;
+
+        // 3. upload the document, then append its record to the index
+        let tok = self.s.tok()?;
+        let folder = self.folder.clone();
+        let f = self.s.drive.create(
+            &tok,
+            &folder,
+            &format!("{id}{DOC_SUFFIX}"),
+            &doc_env,
+            &|p| progress("uploading", Some(p)),
+        )?;
+        progress("indexing", None);
+        if let Err(e) = self.append(&rec) {
+            let _ = self.s.drive.delete(&tok, &f.id); // no index record: do not leave an orphan
+            return Err(Error(format!("upload failed while saving the index: {e}")));
+        }
+        self.refresh()?;
+        let info = self
+            .docs
+            .iter()
+            .find(|d| d.doc_id == id.to_string())
+            .cloned()
+            .ok_or_else(|| Error("uploaded document is missing from the list".into()))?;
+        Ok(AddResult { doc: info, note })
+    }
+
+    /// Download and decrypt a document: (name, mime, plaintext).
+    pub fn read(
+        &self,
+        doc_id: &str,
+        progress: Progress,
+    ) -> Result<(String, String, Zeroizing<Vec<u8>>)> {
+        let info = self
+            .docs
+            .iter()
+            .find(|d| d.doc_id == doc_id)
+            .ok_or_else(|| Error("no such document".into()))?;
+        if self.s.offline {
+            return err(OFFLINE);
+        }
+        let (wk, file) = self
+            .wk_docs
+            .get(doc_id)
+            .zip(self.files.get(doc_id))
+            .ok_or_else(|| Error("no such document".into()))?;
+        let doc = DocId(Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?);
+        let tok = self.s.tok()?;
+        let env = self.s.drive.download(&tok, &file.id, file.size, &|p| {
+            progress("downloading", Some(p))
+        })?;
+        progress("decrypting", None);
+        let w = WrappedKey::from_bytes(&unb64(wk)?)?;
+        let dk = self
+            .amk
+            .unwrap_doc_key(&Context::wrap_doc(&self.acc, &doc, VER, BV)?, &w)?;
+        let pt = dk.open_bytes(
+            &Context::doc(&self.acc, &doc, VER)?,
+            &env,
+            STREAM_MAX_PLAINTEXT,
+        )?;
+        Ok((info.name.clone(), info.mime.clone(), pt))
+    }
+
+    /// Text for the viewer: the file itself for text files, extracted text for PDF/DOCX.
+    pub fn read_text(&self, doc_id: &str, progress: Progress) -> Result<String> {
+        let (name, _, pt) = self.read(doc_id, progress)?;
+        extract::text(&name, &pt)?
+            .ok_or_else(|| Error("this file type has no text view: use Save".into()))
+    }
+
+    /// Hide the document (delete record), then remove its file from Drive.
+    pub fn delete(&mut self, doc_id: &str) -> Result<()> {
+        let id = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
+        // 1. the encrypted file, permanently; if this fails nothing else changes
+        if let Some(f) = self.files.get(doc_id) {
+            self.s.drive.delete(&self.s.tok()?, &f.id)?;
+        }
+        // 2. a delete marker, so the document is gone on every device even if 3 fails
+        let rec = self.seal_record(id, OP_DEL, b"del")?;
+        self.append(&rec)?;
+        // 3. its text and embeddings: rewrite the index without them (refresh starts it,
+        //    this call reports any failure)
+        self.refresh()?;
+        self.compact(&self.s.tok()?)
+    }
+
+    /// Answer from the top-5 chunks across all indexed documents.
+    pub fn ask(&self, question: &str, model: &str) -> Result<Answer> {
+        if self.chunks.is_empty() {
+            return err("no searchable documents yet: add a TXT, MD, CSV, PDF or DOCX file first");
+        }
+        let q = self.embed("search_query: ", &[question.to_string()])?;
+        let q = q
+            .first()
+            .ok_or_else(|| Error("no query embedding".into()))?;
+        let hits = rag::top_k(q, self.chunks.iter().map(|c| c.vec.as_slice()), rag::TOP_K);
+        let contexts: Vec<&str> = hits
+            .iter()
+            .map(|(i, _)| self.chunks[*i].text.as_str())
+            .collect();
+        let answer = match &self.s.ep.models {
+            Some(dir) if model.is_empty() || model == local_ai::BUILTIN => local_ai::chat(
+                &local_ai::path(dir, &local_ai::CHAT),
+                rag::SYSTEM_PROMPT,
+                &rag::build_prompt(&contexts, question),
+            )?,
+            _ => self.ollama.chat(model, &contexts, question)?,
+        };
+        let sources = hits
+            .iter()
+            .map(|(i, score)| {
+                let c = &self.chunks[*i];
+                let name = self
+                    .docs
+                    .iter()
+                    .find(|d| d.doc_id == c.doc.to_string())
+                    .map_or("?", |d| d.name.as_str());
+                Source {
+                    doc_id: c.doc.to_string(),
+                    name: name.to_string(),
+                    score: *score,
+                    excerpt: c.text.chars().take(240).collect(),
+                }
+            })
+            .collect();
+        Ok(Answer { answer, sources })
+    }
+
+    pub fn models(&self) -> Result<Vec<String>> {
+        self.ollama.models()
+    }
+
+    /// Built-in nomic model when the app has a models folder, else Ollama's.
+    fn embed(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        match &self.s.ep.models {
+            Some(dir) => local_ai::embed(&local_ai::path(dir, &local_ai::EMBED), prefix, texts),
+            None => self.ollama.embed(prefix, texts),
+        }
+    }
+
+    fn embed_model(&self) -> &'static str {
+        if self.s.ep.models.is_some() {
+            local_ai::EMBED_MODEL
+        } else {
+            rag::EMBED_MODEL
+        }
+    }
+
+    /// Records in the account index, including delete markers (tests and diagnostics).
+    pub fn index_records(&self) -> usize {
+        self.records.len()
+    }
+}
+
+/// Index of the last record for each document.
+fn latest(records: &[Record]) -> Vec<(Uuid, usize)> {
+    let mut m: HashMap<Uuid, usize> = HashMap::new();
+    for (k, r) in records.iter().enumerate() {
+        m.insert(r.doc, k);
+    }
+    m.into_iter().collect()
+}

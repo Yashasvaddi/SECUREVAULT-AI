@@ -1,0 +1,10 @@
+/target/
+**/*.rs.bk
+# Local secrets (never commit). .sv_google holds the Google OAuth client built into the app.
+.env
+*.env
+.claude/settings.local.json
+/.sv_google
+/.sv_tunnel_token
+# Tauri generated schemas
+/crates/sv-app/gen/

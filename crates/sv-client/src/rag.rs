@@ -1,0 +1,212 @@
+//! Local RAG salvaged from the old MPR6 code (`final_try/js/rag.js`, `embedding.js`):
+//! 300-word chunks with 50-word overlap, cosine top-5, the same grounded prompt.
+//! Embeddings and chat come from the built-in model (`local_ai`) or a loopback-only Ollama.
+
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::{Result, err, is_loopback, split_origin};
+
+pub const CHUNK_WORDS: usize = 300;
+pub const CHUNK_OVERLAP: usize = 50;
+pub const TOP_K: usize = 5;
+pub const EMBED_MODEL: &str = "nomic-embed-text";
+pub const DEFAULT_CHAT_MODEL: &str = "gemma3:4b";
+pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
+pub(crate) const SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'.";
+
+/// Split text into overlapping word windows.
+pub fn chunk(text: &str) -> Vec<String> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < words.len() {
+        let end = (start + CHUNK_WORDS).min(words.len());
+        out.push(words[start..end].join(" "));
+        if end == words.len() {
+            break;
+        }
+        start += CHUNK_WORDS - CHUNK_OVERLAP;
+    }
+    out
+}
+
+pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
+    if a.len() != b.len() || a.is_empty() {
+        return 0.0;
+    }
+    let (mut dot, mut na, mut nb) = (0f32, 0f32, 0f32);
+    for (x, y) in a.iter().zip(b) {
+        dot += x * y;
+        na += x * x;
+        nb += y * y;
+    }
+    if na == 0.0 || nb == 0.0 {
+        0.0
+    } else {
+        dot / (na.sqrt() * nb.sqrt())
+    }
+}
+
+/// Indices of the `k` highest-scoring vectors, best first.
+pub fn top_k<'a>(
+    query: &[f32],
+    vecs: impl Iterator<Item = &'a [f32]>,
+    k: usize,
+) -> Vec<(usize, f32)> {
+    let mut scored: Vec<(usize, f32)> = vecs
+        .enumerate()
+        .map(|(i, v)| (i, cosine(query, v)))
+        .collect();
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scored.truncate(k);
+    scored
+}
+
+pub fn build_prompt(contexts: &[&str], question: &str) -> String {
+    format!(
+        "Context:\n{}\n\nQuestion: {question}",
+        contexts.join("\n\n---\n\n")
+    )
+}
+
+pub struct Ollama {
+    base: String,
+    agent: ureq::Agent,
+}
+
+impl Ollama {
+    /// Only loopback hosts are accepted: document text must never leave the machine.
+    pub fn new(base: &str) -> Result<Self> {
+        let (_, host) = split_origin(base)?;
+        if !is_loopback(&host) {
+            return err("Ollama must run on this computer (localhost / 127.0.0.1)");
+        }
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(600)))
+            .build()
+            .new_agent();
+        Ok(Self {
+            base: base.trim().trim_end_matches('/').to_string(),
+            agent,
+        })
+    }
+
+    /// nomic-embed-text expects task prefixes: `search_document: ` / `search_query: `.
+    pub fn embed(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        #[derive(Deserialize)]
+        struct R {
+            embeddings: Vec<Vec<f32>>,
+        }
+        let mut out = Vec::with_capacity(texts.len());
+        for batch in texts.chunks(32) {
+            let input: Vec<String> = batch.iter().map(|t| format!("{prefix}{t}")).collect();
+            let r: R = self
+                .agent
+                .post(format!("{}/api/embed", self.base))
+                .send_json(json!({"model": EMBED_MODEL, "input": input}))
+                .map_err(|e| {
+                    crate::Error(format!(
+                        "Ollama embed failed ({e}). Is `ollama pull {EMBED_MODEL}` done?"
+                    ))
+                })?
+                .body_mut()
+                .with_config()
+                .limit(64 * 1024 * 1024)
+                .read_json()?;
+            if r.embeddings.len() != batch.len() {
+                return err("Ollama returned the wrong number of embeddings");
+            }
+            out.extend(r.embeddings);
+        }
+        Ok(out)
+    }
+
+    pub fn chat(&self, model: &str, contexts: &[&str], question: &str) -> Result<String> {
+        #[derive(Deserialize)]
+        struct Msg {
+            content: String,
+        }
+        #[derive(Deserialize)]
+        struct R {
+            message: Msg,
+        }
+        let body = json!({
+            "model": model,
+            "stream": false,
+            "options": {"temperature": 0.1},
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": build_prompt(contexts, question)},
+            ],
+        });
+        let r: R = self
+            .agent
+            .post(format!("{}/api/chat", self.base))
+            .send_json(body)
+            .map_err(|e| {
+                crate::Error(format!(
+                    "Ollama chat failed ({e}). Is the model `{model}` pulled?"
+                ))
+            })?
+            .body_mut()
+            .read_json()?;
+        Ok(r.message.content)
+    }
+
+    pub fn models(&self) -> Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct M {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct R {
+            models: Vec<M>,
+        }
+        let r: R = self
+            .agent
+            .get(format!("{}/api/tags", self.base))
+            .call()?
+            .body_mut()
+            .read_json()?;
+        Ok(r.models.into_iter().map(|m| m.name).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chunk_windows() {
+        assert!(chunk("  ").is_empty());
+        assert_eq!(chunk("a b c"), vec!["a b c"]);
+        let text: Vec<String> = (0..600).map(|i| i.to_string()).collect();
+        let c = chunk(&text.join(" "));
+        // starts at 0, 250, 500
+        assert_eq!(c.len(), 3);
+        assert!(c[0].starts_with("0 1 ") && c[0].ends_with(" 299"));
+        assert!(c[1].starts_with("250 ") && c[1].ends_with(" 549"));
+        assert!(c[2].starts_with("500 ") && c[2].ends_with(" 599"));
+    }
+
+    #[test]
+    fn cosine_and_rank() {
+        assert!((cosine(&[1.0, 0.0], &[1.0, 0.0]) - 1.0).abs() < 1e-6);
+        assert_eq!(cosine(&[1.0, 0.0], &[0.0, 1.0]), 0.0);
+        assert_eq!(cosine(&[0.0, 0.0], &[1.0, 0.0]), 0.0);
+        assert_eq!(cosine(&[1.0], &[1.0, 0.0]), 0.0);
+        let vs: [&[f32]; 3] = [&[0.0, 1.0], &[1.0, 0.1], &[1.0, 0.0]];
+        let r = top_k(&[1.0, 0.0], vs.into_iter(), 2);
+        assert_eq!(r.iter().map(|x| x.0).collect::<Vec<_>>(), vec![2, 1]);
+    }
+
+    #[test]
+    fn ollama_loopback_only() {
+        assert!(Ollama::new("http://example.com:11434").is_err());
+        assert!(Ollama::new(DEFAULT_OLLAMA).is_ok());
+        assert!(Ollama::new("http://localhost:11434").is_ok());
+    }
+}

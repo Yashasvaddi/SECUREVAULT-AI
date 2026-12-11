@@ -1,0 +1,191 @@
+{
+  "schema": "sv1-kat/1",
+  "generator": "refcheck.py (python; pyca/cryptography + argon2-cffi)",
+  "note": "Test keys only. Generated independently of the Rust implementation.",
+  "envelope_cases": [
+    {
+      "name": "py-amk",
+      "kind": 6,
+      "alg": 1,
+      "key": "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+      "nonce": "303132333435363738393a3b",
+      "context": "sv1|amk|3f2504e0-4f89-41d3-9a0c-0305e82c3301|7",
+      "plaintext_hex": "999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8",
+      "envelope_len": 68,
+      "envelope_sha256": "e4ca8237ceafcb8098b78687a599dd2ba8aba604f5829030611f7faac80d221f",
+      "envelope_hex": "5356453101060100303132333435363738393a3be0e38cbacc00bc2e71600d672d1e0ad161c45c5a4eba80fbbb273ad5abeddd4c7ad31f02b2ac6a9ac5dee048ffc9b897"
+    },
+    {
+      "name": "py-wrap-emb",
+      "kind": 5,
+      "alg": 1,
+      "key": "02030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021",
+      "nonce": "303132333435363738393a3b",
+      "context": "sv1|wrap-emb|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5|7",
+      "plaintext_hex": "7778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f90919293949596",
+      "envelope_len": 68,
+      "envelope_sha256": "9692f56523de95a8eba97191e6309248488689ae11f19f4e3c47b94f63401985",
+      "envelope_hex": "5356453101050100303132333435363738393a3ba51004ab52a6af8a3c32619fee11c289437821b322e138f4b6da69287088ac5dd6cf9eea69ce27c58c584e7c7a560c36"
+    },
+    {
+      "name": "py-meta",
+      "kind": 3,
+      "alg": 1,
+      "key": "030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122",
+      "nonce": "303132333435363738393a3b",
+      "context": "sv1|meta|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5|7",
+      "plaintext_hex": "7b227469746c65223a2266726f6d20707974686f6e227d",
+      "envelope_len": 59,
+      "envelope_sha256": "8db50c5f1d14403396b52f71539026938d395fe98b843f8a2119537248365c9d",
+      "envelope_hex": "5356453101030100303132333435363738393a3bbf3117f2230638739052613fcd8d92364f2bcfe130d904805867e4e7d269f43fe6807fa54128be"
+    },
+    {
+      "name": "py-devkey",
+      "kind": 10,
+      "alg": 1,
+      "key": "0405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223",
+      "nonce": "303132333435363738393a3b",
+      "context": "sv1|devkey|3f2504e0-4f89-41d3-9a0c-0305e82c3301|c56a4180-65aa-42ec-a945-5fd21dec0538",
+      "plaintext_hex": "55565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f7071727374",
+      "envelope_len": 68,
+      "envelope_sha256": "80010fece18c45e0d5bb9165fb1ad569fb246d9337288588cfe06b6ce400c878",
+      "envelope_hex": "53564531010a0100303132333435363738393a3bca2e5cc91f95c96986ac4e900b274462917c1efb9f11f430275e96a45e1433020e0b1593d977ff48778d9c30d50090e7"
+    },
+    {
+      "name": "py-doc-empty",
+      "kind": 1,
+      "alg": 2,
+      "key": "05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324",
+      "nonce": "50515253545556",
+      "context": "sv1|doc|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5",
+      "plaintext_hex": "",
+      "envelope_len": 36,
+      "envelope_sha256": "8f888e28c1ed85472e2b200a9b0ff99ddf4de65e906130999e9c6ae609891162",
+      "envelope_hex": "53564531010102000000100050515253545556000610e4c77fcc2ef914f50058d8f566ee"
+    },
+    {
+      "name": "py-doc-small",
+      "kind": 1,
+      "alg": 2,
+      "key": "05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324",
+      "nonce": "50515253545556",
+      "context": "sv1|doc|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5",
+      "plaintext_hex": "68656c6c6f2066726f6d20707974686f6e0a",
+      "envelope_len": 54,
+      "envelope_sha256": "ae3d9b19d2d02ad46d4603c621e67cf3435134d4e4a1cdd76f75cb5853cdaa36",
+      "envelope_hex": "5356453101010200000010005051525354555600f5ccb3051aeabf8f802774b77d866dbdac9ba29504ea91f176d66d61fba283db6af1"
+    },
+    {
+      "name": "py-doc-1MiB-exact",
+      "kind": 1,
+      "alg": 2,
+      "key": "05060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f2021222324",
+      "nonce": "50515253545556",
+      "context": "sv1|doc|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5",
+      "plaintext_pattern_len": 1048576,
+      "envelope_len": 1048612,
+      "envelope_sha256": "0195e5f4a39a3e9be422a3c8fe5d17b9124acb531501015f8b1955cdd1100458"
+    },
+    {
+      "name": "py-emb-2MiB-exact",
+      "kind": 2,
+      "alg": 2,
+      "key": "060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425",
+      "nonce": "50515253545556",
+      "context": "sv1|emb|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5",
+      "plaintext_pattern_len": 2097152,
+      "envelope_len": 2097204,
+      "envelope_sha256": "d9df94ed4e939c74e1d2627d7378267d1ae6dc33bdf349f793dace8f4b63dd6f"
+    },
+    {
+      "name": "py-emb-2MiB-plus-3",
+      "kind": 2,
+      "alg": 2,
+      "key": "060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425",
+      "nonce": "50515253545556",
+      "context": "sv1|emb|3f2504e0-4f89-41d3-9a0c-0305e82c3301|9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d|5",
+      "plaintext_pattern_len": 2097155,
+      "envelope_len": 2097223,
+      "envelope_sha256": "48996102a5998fe182142d5b594cd871f01100d3e54f592166d111bce4bc5716"
+    },
+    {
+      "name": "py-local",
+      "kind": 9,
+      "alg": 2,
+      "key": "0708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20212223242526",
+      "nonce": "50515253545556",
+      "context": "sv1|local|3f2504e0-4f89-41d3-9a0c-0305e82c3301|c56a4180-65aa-42ec-a945-5fd21dec0538|chunk-index|v1",
+      "plaintext_pattern_len": 777,
+      "envelope_len": 813,
+      "envelope_sha256": "e19085aaa14915d5ba8398d18a5cd02413b0bb5e72d6463f2ca3329d32594d9c",
+      "envelope_hex": "5356453101090200000010005051525354555600cc954ea874217937ce64274059dd0340fdfcc785ce0610494a873796ff732a7db78aa3047c27e4a4af6c27d1877cf564d523af1d37c6197b78f72294827629b6b5b6a235646505ce8ba801aa9571442a8d326dea6ef5308448f7ddeb8d3271d0d59c0cb7a7a72cea735684c0c4f9438b64c3e4b04856656367b5591e78fc1946dabf36a3f2b36347fe2b254c164417eac859891dd173c66a95ea1bee43ffcafa41a98087d3c2ad9d2a738b4fdd683e6dd914fe76a5b32cd79873bec0710135b4562b3fbbbfa4772bf1a11d4a147a600d87d5ea2747734eedd6eab6cab5ca736e27a260ef9abbb11093742e279bf9dbc3b0afd5e6684907e8c1eb2dbf8a2ef909ab487d2af6c3d791acde86ea145069b63350793ab2fcfa5e0368265dc0580df92ed47cf4129d7f1dd79dac5bb5a92fd6314334fbac29e73bf1bdebc7ec27b9ae0a01eb63fc682c67869cba182ec894a3325ffabfeff4018a82e941f62f578b0d181bf11c1a6159c05cb2a387b15d89e483e143b85cfe69a68b13d1f011755482a7fa81d06934863e0fdaae3e5051b29a26cd01560158d3fcdbe0e1a11ab418ebe8e21cfaf36c9324717f9575443a3422fbfd50f6062001c3f754c3315377f83cade3d4bbd11faa99187094edb5ca192ccac5e9268758c6d52991f489e1c24e3ad89653aead49aa3362ecaf80fc4ee8fcb3cebeb93a29d3c4e2121da56d46ee0ad326f88e4bd9af22cce86e51ca09b24309931cb71fc388e13d07d7d185a6f1dd170ba5e3035c27327cc623a126546b465566323fc709870ea41f812b7b2c710f5b62585cd6e2de8e04a525f2292df1cb6b32444a64c819b24df175a19f0518eff93070c4e20c53489bfdf56bb1dfc951c35b35cbfe4883158f8de191f75e1975a07e0e57b083b179c162719a4e658b103ce99bccd0ba4cf6d5a30b566ae2f57f5165d93216c090a268d3b4365ae6a89717c95b8ae36c459a1339f6a628368e7ac3eb62db75571e8175324a5743aea4f8a9430f6b408d057a1098661cf887ef90e2b01e3d8cb7768097ac2cd2e6d27adcec327ca664aa848c7893d2509ace600e4c0660b0d273b845a7c8dad921451bf06a8dcfb4ea66893045"
+    }
+  ],
+  "kdf_cases": [
+    {
+      "name": "py-ascii",
+      "passphrase_utf8_hex": "547230756234646f722633206973206e6f7420612070617373706872617365",
+      "salt": "10101010101010101010101010101010",
+      "m_cost_kib": 262144,
+      "t_cost": 3,
+      "p_cost": 1,
+      "kek": "709474fb1ea88c24e31908380298181a61568e47247b6e0d90bd30992a86e755",
+      "aak_public": "a9f7dbbdcc281a3eaec5d456052b331508302ed9ed2e785b628395b53f7f1a52",
+      "descriptor": "{\"v\":1,\"alg\":\"argon2id\",\"m\":262144,\"t\":3,\"p\":1,\"salt_b64\":\"EBAQEBAQEBAQEBAQEBAQEA==\"}"
+    },
+    {
+      "name": "py-unicode",
+      "passphrase_utf8_hex": "d0bfd0b0d180d0bed0bbd18c20e38391e382b9e383afe383bce3838920c3856e67737472c3b66d",
+      "salt": "11111111111111111111111111111111",
+      "m_cost_kib": 262144,
+      "t_cost": 3,
+      "p_cost": 1,
+      "kek": "b9f05ed03edaed6770af2bd1bd7d92331854d745db03c485da0938e725c46762",
+      "aak_public": "bee85737c08eda37222a7d75630a219590cf0f0e2ca3c2cb9aedd5f6d945bf09",
+      "descriptor": "{\"v\":1,\"alg\":\"argon2id\",\"m\":262144,\"t\":3,\"p\":1,\"salt_b64\":\"EREREREREREREREREREREQ==\"}"
+    },
+    {
+      "name": "py-decomposed",
+      "passphrase_utf8_hex": "41cc8a6e677374726fcc886d",
+      "salt": "12121212121212121212121212121212",
+      "m_cost_kib": 262144,
+      "t_cost": 3,
+      "p_cost": 1,
+      "kek": "e4cb501cc89391dace7300dfd43daf230ceae9631b50d8c58e219d6762d6a164",
+      "aak_public": "81b93c34b166ec680f8f2ee084a08c7ef292c030c4581a759125f294d2562948",
+      "descriptor": "{\"v\":1,\"alg\":\"argon2id\",\"m\":262144,\"t\":3,\"p\":1,\"salt_b64\":\"EhISEhISEhISEhISEhISEg==\"}"
+    },
+    {
+      "name": "py-raised",
+      "passphrase_utf8_hex": "72616973656420706172616d6574657273",
+      "salt": "13131313131313131313131313131313",
+      "m_cost_kib": 393216,
+      "t_cost": 3,
+      "p_cost": 4,
+      "kek": "ef9986d1729d46bc4adee8194cdccc684b1ca1a54d3a3fc9645363e8adc68f51",
+      "aak_public": "2434cd80e7ee020396ddb089af96260ff0fd4f0fb8d6689a2f367a1da6bfad34",
+      "descriptor": "{\"v\":1,\"alg\":\"argon2id\",\"m\":393216,\"t\":3,\"p\":4,\"salt_b64\":\"ExMTExMTExMTExMTExMTEw==\"}"
+    }
+  ],
+  "recovery_cases": [
+    {
+      "rk": "42434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f6061",
+      "rkek": "3debd06f005d3ef0601b9d1c1c51b3faec04c6f971fffed4db758c9f6238176d",
+      "rak_public": "5825450cc3d5533664e5b0c83e31aaec2e02fe698e00139adfcf32c7bc90237e"
+    }
+  ],
+  "meta_key_cases": [
+    {
+      "amk": "666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485",
+      "meta_key": "864e52796ea5dfc3b8d7744ca2bd94f15d0cf12df76be477826ac5150235d861"
+    }
+  ],
+  "signature_cases": [
+    {
+      "seed": "2425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40414243",
+      "public": "8f6148d272a4ac114963b50a0d025884039309f00e054ca26f2d7af6d7a65b74",
+      "msg": "7369676e656420627920707974686f6e",
+      "sig": "a0f2e33bbf6a525c26d4e05f14438c58213e60d384c46c9e43d55bd64425f6c36bbd5c77f521d08260c7cef313d4f78a47a4ae201c77672f9279b646a223dc09"
+    }
+  ]
+}

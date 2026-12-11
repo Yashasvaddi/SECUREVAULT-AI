@@ -1,0 +1,6 @@
+# Pinned toolchain for reproducible builds (Phase 1, 2026-12-10).
+[toolchain]
+channel = "1.100.1"
+components = ["clippy", "rustfmt"]
+targets = ["x86_64-pc-windows-msvc"]
+profile = "minimal"

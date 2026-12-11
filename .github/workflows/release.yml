@@ -1,0 +1,65 @@
+# Builds the Windows installer on GitHub's runners.
+# Push a tag like v0.1.0 to publish it as a GitHub Release; "Run workflow" builds without
+# publishing (the installer is attached to the run as an artifact).
+# Needs repository secrets SV_GOOGLE_CLIENT_ID and SV_GOOGLE_CLIENT_SECRET.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      CARGO_TARGET_DIR: C:\t
+      VULKAN_VERSION: 1.4.363.0
+      VULKAN_SHA256: 94a82d378f7a5e3e54c9db7d2fb7016af136e14ac0a18dbf0f2f67a36352d141
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain (pinned by rust-toolchain.toml)
+        run: rustup show active-toolchain
+
+      - name: Vulkan SDK (pinned by SHA-256)
+        shell: pwsh
+        run: |
+          $exe = "$env:RUNNER_TEMP\vulkansdk.exe"
+          Invoke-WebRequest "https://sdk.lunarg.com/sdk/download/$env:VULKAN_VERSION/windows/vulkansdk-windows-X64-$env:VULKAN_VERSION.exe" -OutFile $exe
+          if ((Get-FileHash $exe -Algorithm SHA256).Hash -ne $env:VULKAN_SHA256) { throw "Vulkan SDK checksum mismatch" }
+          $p = Start-Process $exe -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Vulkan SDK install failed: $($p.ExitCode)" }
+          "VULKAN_SDK=C:\VulkanSDK" >> $env:GITHUB_ENV
+
+      - name: Tauri CLI
+        run: cargo install tauri-cli --version "^2" --locked
+
+      - name: Build installer
+        shell: cmd
+        env:
+          SV_GOOGLE_CLIENT_ID: ${{ secrets.SV_GOOGLE_CLIENT_ID }}
+          SV_GOOGLE_CLIENT_SECRET: ${{ secrets.SV_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if "%SV_GOOGLE_CLIENT_ID%"=="" (echo Add the SV_GOOGLE_CLIENT_ID and SV_GOOGLE_CLIENT_SECRET repository secrets. & exit /b 1)
+          call build.cmd tauri build
+
+      - name: Keep the installer with this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: SecureVault-AI-setup
+          path: C:\t\release\bundle\nsis\*-setup.exe
+
+      - name: Publish the GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $setup = (Get-ChildItem "C:\t\release\bundle\nsis\*-setup.exe").FullName
+          $notes = "Download the setup file below, run it, and sign in with Google. On first use the app downloads its AI models (2.6 GB) or uses your Ollama. Windows may warn that the publisher is unknown (the installer is not code-signed yet): choose More info, then Run anyway."
+          gh release create $env:GITHUB_REF_NAME $setup --title "SecureVault AI $env:GITHUB_REF_NAME" --notes $notes

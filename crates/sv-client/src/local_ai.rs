@@ -1,0 +1,317 @@
+//! Built-in AI: llama.cpp in this process (Vulkan GPU when there is one, else CPU).
+//! The app ships without models; `download` fetches them once, pinned by size + SHA-256.
+//!
+//! Embeddings: nomic-embed-text v1.5 (Q8_0). Chat: Qwen3-4B-Instruct-2507 (Q4_K_M).
+//! Both Apache-2.0.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
+use llama_cpp_2::llama_backend::LlamaBackend;
+use llama_cpp_2::llama_batch::LlamaBatch;
+use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
+use llama_cpp_2::sampling::LlamaSampler;
+use sha2::{Digest, Sha256};
+
+use crate::{Error, Result, err};
+
+/// One downloadable model file, pinned to a repository commit, size and hash.
+#[derive(Debug, Clone, Copy)]
+pub struct ModelFile {
+    pub label: &'static str,
+    pub file: &'static str,
+    pub url: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+}
+
+pub const EMBED: ModelFile = ModelFile {
+    label: "nomic-embed-text v1.5",
+    file: "nomic-embed-text-v1.5.Q8_0.gguf",
+    url: "https://huggingface.co/nomic-ai/nomic-embed-text-v1.5-GGUF/resolve/0188c9bf409793f810680a5a431e7b899c46104c/nomic-embed-text-v1.5.Q8_0.gguf",
+    size: 146_146_432,
+    sha256: "3e24342164b3d94991ba9692fdc0dd08e3fd7362e0aacc396a9a5c54a544c3b7",
+};
+
+pub const CHAT: ModelFile = ModelFile {
+    label: "Qwen3 4B Instruct",
+    file: "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-4B-Instruct-2507-GGUF/resolve/a06e946bb6b655725eafa393f4a9745d460374c9/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
+    size: 2_497_281_120,
+    sha256: "3605803b982cb64aead44f6c1b2ae36e3acdb41d8e46c8a94c6533bc4c67e597",
+};
+
+/// Name stored in index records for vectors made by `EMBED`.
+pub const EMBED_MODEL: &str = "nomic-embed-text-v1.5";
+/// Chat model name the UI sends for the built-in model (anything else is an Ollama model).
+pub const BUILTIN: &str = "builtin";
+
+const EMBED_CTX: u32 = 2048;
+const CHAT_CTX: u32 = 8192;
+const MAX_ANSWER: usize = 1024;
+
+pub fn path(dir: &Path, m: &ModelFile) -> PathBuf {
+    dir.join(m.file)
+}
+
+/// Downloaded and verified (verification happens before the final rename).
+pub fn ready(dir: &Path, m: &ModelFile) -> bool {
+    fs::metadata(path(dir, m)).is_ok_and(|md| md.len() == m.size)
+}
+
+/// Download `m` into `dir`, resuming a partial `.part` file. `progress(done, total)`.
+pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
+    let dest = path(dir, m);
+    if ready(dir, m) {
+        return Ok(dest);
+    }
+    fs::create_dir_all(dir)?;
+    let part = dir.join(format!("{}.part", m.file));
+    let mut have = fs::metadata(&part).map_or(0, |md| md.len());
+    if have > m.size {
+        fs::remove_file(&part)?;
+        have = 0;
+    }
+    if have < m.size {
+        let agent = ureq::Agent::config_builder()
+            .timeout_connect(Some(Duration::from_secs(30)))
+            .timeout_recv_body(None)
+            .http_status_as_error(false)
+            .build()
+            .new_agent();
+        let mut req = agent.get(m.url);
+        if have > 0 {
+            req = req.header("Range", format!("bytes={have}-"));
+        }
+        let mut resp = req.call().map_err(|e| {
+            Error(format!(
+                "model download failed ({e}): check the internet connection"
+            ))
+        })?;
+        let mut out = match resp.status().as_u16() {
+            206 => OpenOptions::new().append(true).open(&part)?,
+            200 => {
+                have = 0;
+                File::create(&part)?
+            }
+            s => {
+                return err(format!(
+                    "model download failed: the server answered HTTP {s}"
+                ));
+            }
+        };
+        let mut body = resp.body_mut().as_reader();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut last = u64::MAX;
+        loop {
+            let n = body.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            have += n as u64;
+            if have > m.size {
+                drop(out);
+                fs::remove_file(&part)?;
+                return err("model download is larger than expected: try again");
+            }
+            out.write_all(&buf[..n])?;
+            let mb = have >> 20;
+            if mb != last {
+                last = mb;
+                progress(have, m.size);
+            }
+        }
+        out.sync_all()?;
+        if have != m.size {
+            return err("model download was interrupted: try again to resume");
+        }
+    }
+    if !sha256_matches(&part, m.sha256)? {
+        fs::remove_file(&part)?;
+        return err(format!(
+            "{} failed its checksum and was deleted: try again",
+            m.label
+        ));
+    }
+    fs::rename(&part, &dest)?;
+    Ok(dest)
+}
+
+fn sha256_matches(file: &Path, want: &str) -> Result<bool> {
+    let mut f = File::open(file)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let got: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(got == want)
+}
+
+// ---------------------------------------------------------------- inference
+
+fn backend() -> Result<&'static LlamaBackend> {
+    static B: OnceLock<std::result::Result<LlamaBackend, String>> = OnceLock::new();
+    B.get_or_init(|| {
+        LlamaBackend::init()
+            .map(|mut b| {
+                b.void_logs();
+                b
+            })
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(|e| Error(format!("local AI failed to start: {e}")))
+}
+
+/// Loaded models stay in memory for the life of the process (loading takes seconds).
+fn model(file: &Path) -> Result<Arc<LlamaModel>> {
+    static M: OnceLock<Mutex<HashMap<PathBuf, Arc<LlamaModel>>>> = OnceLock::new();
+    let mut cache = M
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|_| Error("internal error: model cache lock poisoned".into()))?;
+    if let Some(m) = cache.get(file) {
+        return Ok(m.clone());
+    }
+    if !file.is_file() {
+        return err("local AI is not set up yet: download the AI models first");
+    }
+    // All layers on the GPU when Vulkan finds one; llama.cpp keeps them on the CPU otherwise.
+    let params = LlamaModelParams::default().with_n_gpu_layers(999);
+    let m = Arc::new(
+        LlamaModel::load_from_file(backend()?, file, &params)
+            .map_err(|e| Error(format!("could not load {}: {e}", file.display())))?,
+    );
+    cache.insert(file.to_path_buf(), m.clone());
+    Ok(m)
+}
+
+fn ai_err(e: impl std::fmt::Display) -> Error {
+    Error(format!("local AI error: {e}"))
+}
+
+/// Embed each text (with nomic's task `prefix`), L2-normalised.
+pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    let model = model(file)?;
+    let params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new(EMBED_CTX))
+        .with_n_batch(EMBED_CTX)
+        .with_n_ubatch(EMBED_CTX)
+        .with_embeddings(true)
+        .with_pooling_type(LlamaPoolingType::Mean);
+    let mut ctx = model.new_context(backend()?, params).map_err(ai_err)?;
+    let vocab = model.vocab();
+    let mut out = Vec::with_capacity(texts.len());
+    for t in texts {
+        let mut toks = vocab.tokenize(format!("{prefix}{t}").as_bytes(), true, false);
+        toks.truncate(EMBED_CTX as usize);
+        let mut batch = LlamaBatch::new(toks.len(), 1);
+        batch.add_sequence(&toks, 0, false).map_err(ai_err)?;
+        ctx.clear_kv_cache();
+        ctx.decode(&mut batch).map_err(ai_err)?;
+        let v = ctx.embeddings_seq_ith(0).map_err(ai_err)?;
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+        out.push(v.iter().map(|x| x / norm).collect());
+    }
+    Ok(out)
+}
+
+/// One chat turn with the model's own chat template; returns the answer text.
+pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
+    let model = model(file)?;
+    let tmpl = model.chat_template(None).map_err(ai_err)?;
+    let msgs = [
+        LlamaChatMessage::new("system".into(), system.into()).map_err(ai_err)?,
+        LlamaChatMessage::new("user".into(), user.into()).map_err(ai_err)?,
+    ];
+    let prompt = model
+        .apply_chat_template(&tmpl, &msgs, true)
+        .map_err(ai_err)?;
+    let vocab = model.vocab();
+    let toks = vocab.tokenize(prompt.as_bytes(), false, true);
+    if toks.len() + MAX_ANSWER > CHAT_CTX as usize {
+        return err("the question and its context are too long for the local model");
+    }
+    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
+    let mut ctx = model.new_context(backend()?, params).map_err(ai_err)?;
+    let n_batch = ctx.n_batch() as usize;
+
+    // prompt, in n_batch pieces; logits only for its last token
+    let mut batch = LlamaBatch::new(n_batch, 1);
+    let mut pos = 0i32;
+    for piece in toks.chunks(n_batch) {
+        batch.clear();
+        for (i, t) in piece.iter().enumerate() {
+            let last = pos as usize + i + 1 == toks.len();
+            batch.add(*t, pos + i as i32, &[0], last).map_err(ai_err)?;
+        }
+        ctx.decode(&mut batch).map_err(ai_err)?;
+        pos += piece.len() as i32;
+    }
+
+    let mut sampler = LlamaSampler::chain_simple([
+        LlamaSampler::top_k(40),
+        LlamaSampler::temp(0.1),
+        LlamaSampler::dist(1234),
+    ]);
+    let mut bytes = Vec::new();
+    for _ in 0..MAX_ANSWER {
+        let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
+        if vocab.is_eog(tok) {
+            break;
+        }
+        bytes.extend(vocab.token_to_piece(tok, false, None));
+        batch.clear();
+        batch.add(tok, pos, &[0], true).map_err(ai_err)?;
+        pos += 1;
+        ctx.decode(&mut batch).map_err(ai_err)?;
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checksum_and_ready() {
+        let dir = std::env::temp_dir().join(format!("sv-ai-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("x");
+        fs::write(&f, b"abc").unwrap();
+        // SHA-256("abc")
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        assert!(sha256_matches(&f, abc).unwrap());
+        assert!(!sha256_matches(&f, &"0".repeat(64)).unwrap());
+        let m = ModelFile {
+            file: "x",
+            size: 3,
+            ..EMBED
+        };
+        assert!(ready(&dir, &m));
+        assert!(!ready(&dir, &ModelFile { size: 4, ..m }));
+        // already present: no network
+        assert_eq!(download(&dir, &m, &|_, _| ()).unwrap(), f);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pins_look_right() {
+        for m in [EMBED, CHAT] {
+            assert_eq!(m.sha256.len(), 64);
+            assert!(m.url.ends_with(m.file) && m.url.starts_with("https://huggingface.co/"));
+        }
+    }
+}

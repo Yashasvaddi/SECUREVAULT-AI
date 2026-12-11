@@ -1,0 +1,481 @@
+// UI only: every action is a Rust command. No crypto, network or file paths here.
+// Untrusted strings (file names, answers, excerpts) are rendered with textContent only.
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+const NS = "http://www.w3.org/2000/svg";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+let creating = false;     // the password step creates a new vault
+let justCreated = false;
+let docs = [];
+
+// ---------------------------------------------------------------- window (custom title bar)
+const win = window.__TAURI__.window.getCurrentWindow();
+$("w-min").onclick = () => win.minimize();
+$("w-max").onclick = () => win.toggleMaximize();
+$("w-close").onclick = () => win.close();
+
+// ---------------------------------------------------------------- helpers
+function say(text, ok = false) {
+  const m = $("msg");
+  m.textContent = text; m.className = ok ? "banner ok" : "banner"; m.hidden = !text;
+}
+function authNote(text) { $("auth-note").textContent = text; $("auth-note").hidden = !text; }
+
+// Run a command with a button disabled; errors go to `onErr` (the banner by default).
+async function run(btn, label, fn, onErr = say) {
+  const old = btn && btn.innerHTML;
+  if (btn) { btn.disabled = true; btn.textContent = label; }
+  try { return await fn(); }
+  catch (e) { onErr(String(e)); }
+  finally { if (btn) { btn.disabled = false; btn.innerHTML = old; } }
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+function button(label, cls, onClick) {
+  const b = el("button", `btn small ${cls}`, label);
+  b.type = "button";
+  b.addEventListener("click", () => onClick(b));
+  return b;
+}
+function fmtSize(n) {
+  if (n < 1024) return n + " B";
+  if (n < 1048576) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1048576).toFixed(1) + " MB";
+}
+
+// ---------------------------------------------------------------- progress overlay
+// Rust emits `progress` events {op, file, index, total, stage, pct} while it works.
+const STAGES = {
+  upload: [["extracting", "Reading the file"], ["chunking", "Chunking the text"], ["embedding", "Embedding with the local AI"],
+    ["encrypting", "Encrypting on this device"], ["uploading", "Uploading to Google Drive"], ["indexing", "Saving the encrypted index"]],
+  read: [["downloading", "Downloading from Google Drive"], ["decrypting", "Decrypting on this device"]],
+  setup: [["downloading", "Downloading"], ["verifying", "Checking the file"]],
+};
+const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI" };
+let readName = "";
+let busy = false; // events that arrive after a command finished must not reopen the overlay
+
+function showProgress(op) {
+  const d = $("progress");
+  if (d.open) return;
+  $("prog-title").textContent = TITLES[op] || "Working…";
+  $("prog-file").textContent = op === "read" ? readName : "";
+  renderSteps(op, null, null);
+  d.showModal();
+}
+function hideProgress() { busy = false; if ($("progress").open) $("progress").close(); }
+function renderSteps(op, stage, pct) {
+  const list = STAGES[op] || [];
+  const k = list.findIndex(([s]) => s === stage);
+  $("prog-steps").replaceChildren(...list.map(([s, label], i) => {
+    const li = el("li", i < k ? "done" : i === k ? "active" : "", label + (i === k && pct != null ? ` · ${pct}%` : ""));
+    if (i === k) li.setAttribute("aria-current", "step");
+    return li;
+  }));
+  // Upload: open lock that snaps shut at "encrypting". Read: shut lock that opens at "decrypting".
+  const at = (name) => k >= list.findIndex(([s]) => s === name);
+  $("lockload").classList.toggle("open", op === "upload" ? !at("encrypting") : op === "read" ? at("decrypting") : false);
+  const bar = $("prog-bar");
+  bar.classList.toggle("known", pct != null);
+  bar.firstElementChild.style.width = pct != null ? pct + "%" : "";
+}
+window.__TAURI__.event.listen("progress", ({ payload: p }) => {
+  if (!busy) return;
+  showProgress(p.op);
+  if (p.op === "upload") $("prog-file").textContent = p.total > 1 ? `File ${p.index} of ${p.total}: ${p.file}` : p.file;
+  if (p.op === "setup") $("prog-file").textContent = `Model ${p.index + 1} of ${p.total}: ${p.file}`;
+  renderSteps(p.op, p.stage, p.pct);
+});
+$("progress").addEventListener("cancel", (e) => e.preventDefault()); // work cannot be interrupted
+
+// ---------------------------------------------------------------- landing
+// Step 1: Continue with Google. Step 2: vault password (unlock, or create a new vault).
+async function boot() {
+  const s = await invoke("status");
+  if (s.state === "open") return showApp(s);
+  $("app").hidden = true; $("landing").hidden = false;
+  $("lock").classList.remove("unlocking", "unlocked", "denied"); setTicks(0);
+  const f = $("form-auth");
+  f.hidden = s.state !== "locked"; $("step-google").hidden = s.state === "locked";
+  $("last-email").hidden = !s.last_email;
+  $("last-email").textContent = s.last_email ? `Last signed in here as ${s.last_email}.` : "";
+  $("offline").hidden = !s.offline_email;
+  if (s.offline_email) $("offline").textContent = `No internet? Open ${s.offline_email}'s vault offline`;
+  if (s.state === "locked") setPasswordStep(s);
+}
+
+function setPasswordStep(s) {
+  creating = !s.has_vault;
+  const f = $("form-auth");
+  f.email.value = s.email || "";
+  $("pw-title").textContent = creating ? "Create your vault" : "Unlock your vault";
+  $("pw-hint").textContent = creating
+    ? `Signed in as ${s.email}. Choose a vault password: it encrypts everything, it never leaves this computer, and it cannot be recovered if you forget it.`
+    : s.offline
+      ? `Offline, opening ${s.email}'s vault from this computer. Enter your vault password.`
+      : `Signed in as ${s.email}. Enter your vault password to open your files.`;
+  document.querySelectorAll(".create-only").forEach((e) => (e.hidden = !creating));
+  f.password2.required = creating;
+  f.password.autocomplete = creating ? "new-password" : "current-password";
+  $("auth-submit").textContent = creating ? "Create my vault" : "Unlock";
+  $("switch-account").textContent = s.offline ? "Back" : "Use another Google account";
+  pwNote("");
+  f.password.focus();
+}
+
+function pwNote(text) { $("pw-note").textContent = text; $("pw-note").hidden = !text; }
+
+// ---------------------------------------------------------------- lock art (all decorative)
+function svg(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  parent.append(e);
+  return e;
+}
+// Login dial: 60 ticks, every fifth one longer, like a safe dial.
+const ticks = [];
+for (let i = 0; i < 60; i++) {
+  ticks.push(svg("line", { x1: 120, y1: 10, x2: 120, y2: i % 5 ? 18 : 24, class: "tick", transform: `rotate(${i * 6} 120 120)` }, $("ticks")));
+}
+function setTicks(n) { ticks.forEach((t, i) => t.classList.toggle("on", i < n)); }
+$("password").addEventListener("input", (e) => setTicks(Math.round(Math.min(e.target.value.length, 16) / 16 * 60)));
+
+// Progress loader ticks.
+for (let i = 0; i < 24; i++) svg("line", { x1: 60, y1: 9, x2: 60, y2: i % 6 ? 13 : 16, transform: `rotate(${i * 15} 60 60)` }, $("ll-ticks"));
+// Vault door: 12 bolts and a six-arm wheel.
+for (let i = 0; i < 12; i++) {
+  const g = svg("g", { transform: `rotate(${i * 30} 200 200)` }, $("bolts"));
+  svg("rect", { x: 189, y: 2, width: 22, height: 42, rx: 6, class: "bolt" }, g);
+}
+for (let i = 0; i < 6; i++) {
+  const g = svg("g", { transform: `rotate(${i * 60} 200 200)` }, $("spokes"));
+  svg("line", { x1: 200, y1: 200, x2: 200, y2: 108, class: "spoke" }, g);
+  svg("circle", { cx: 200, cy: 104, r: 9, class: "knob" }, g);
+}
+
+function lockClass(...cls) {
+  const l = $("lock");
+  l.classList.remove("unlocking", "unlocked", "denied");
+  void l.getBoundingClientRect(); // restart the CSS animations
+  l.classList.add(...cls);
+}
+// Combination spin, shackle springs, light ripples out; then the vault door swings open.
+async function unlockedAnimation() {
+  if (calm) { lockClass("unlocked"); return; }
+  setTicks(60);
+  lockClass("unlocking");
+  await sleep(720);
+  lockClass("unlocked");
+  await sleep(520);
+  vaultDoor();
+  await sleep(380); // the door covers the window; the app is drawn underneath
+}
+async function vaultDoor() {
+  const d = $("vault-door");
+  d.hidden = false;
+  d.classList.remove("run"); void d.getBoundingClientRect(); d.classList.add("run");
+  await sleep(2100);
+  d.hidden = true; d.classList.remove("run");
+}
+function denied(msg) {
+  pwNote(msg);
+  if (!calm) { lockClass("denied"); sleep(700).then(() => $("lock").classList.remove("denied")); }
+}
+
+$("google").onclick = () => run($("google"), "Waiting for Google in your browser…", async () => {
+  authNote("");
+  await invoke("google_sign_in");
+  const s = await invoke("status");
+  if (s.state === "open") await unlockedAnimation();
+  await boot();
+}, authNote);
+
+$("offline").onclick = () => run($("offline"), "Opening…", async () => {
+  authNote("");
+  await invoke("open_offline");
+  const s = await invoke("status");
+  if (s.state === "open") await unlockedAnimation();
+  await boot();
+}, authNote);
+
+$("switch-account").onclick = async () => { await invoke("logout"); await boot(); };
+
+$("form-auth").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  if (creating && f.password.value !== f.password2.value) return pwNote("The passwords do not match.");
+  if (creating && f.password.value.length < 10) return pwNote("Use at least 10 characters. A few random words work well.");
+  pwNote("");
+  run($("auth-submit"), creating ? "Creating vault… (deriving keys)" : "Unlocking… (deriving keys)", async () => {
+    await invoke("unlock", { password: f.password.value, remember: f.remember.checked, create: creating });
+    justCreated = creating;
+    f.password.value = ""; f.password2.value = "";
+    await unlockedAnimation();
+    await boot();
+  }, denied);
+});
+
+// ---------------------------------------------------------------- app shell
+async function showApp(s) {
+  $("landing").hidden = true; $("app").hidden = false;
+  $("p-user").textContent = s.email;
+  $("remember").checked = s.remembered;
+  $("offline-banner").hidden = !s.offline;
+  offline = s.offline;
+  say(s.warnings.length ? "Warnings:\n" + s.warnings.join("\n") : "");
+  renderFiles(await invoke("list"));
+  await loadModels();
+  const p = await loadProfile();
+  if ((await invoke("ai_status")).mode == null) await chooseAi();
+  if (justCreated) openSetup(s, p);
+  justCreated = false;
+}
+
+async function loadProfile() {
+  let p = { display_name: "", email: "" };
+  try { p = await invoke("get_profile"); } catch (e) { say(String(e)); }
+  const f = $("form-profile");
+  f.display_name.value = p.display_name; f.email.value = p.email;
+  const name = p.display_name || $("p-user").textContent;
+  $("who").textContent = name; $("who").title = $("p-user").textContent;
+  $("avatar").textContent = (name.trim()[0] || "?").toUpperCase();
+  return p;
+}
+
+async function saveProfile(f) {
+  await invoke("save_profile", { displayName: f.display_name.value, email: f.email.value });
+  await loadProfile();
+}
+
+function switchView(name) {
+  document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
+  document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== `view-${name}`));
+}
+document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
+
+$("logout").onclick = async () => {
+  await run($("logout"), "…", () => invoke("logout"));
+  $("chat").replaceChildren(agentMsg("Ready. Ask about any document you have uploaded."));
+  switchView("chat");
+  await boot();
+};
+
+// AI engine: "builtin" (downloaded models in the app) or "ollama" (the user's own models).
+// Built-in mode: chat with the built-in model or any Ollama model. Ollama mode: Ollama only.
+let offline = false;
+async function loadModels() {
+  const ai = await invoke("ai_status");
+  let names = [];
+  try { names = await invoke("models"); } catch (_) { /* Ollama not running */ }
+  const chat = names.filter((n) => !n.includes("embed"));
+  const ollamaEmbed = names.some((n) => n.startsWith("nomic-embed-text"));
+  const mode = ai.mode || "builtin";
+  document.querySelectorAll('input[name="ai-mode"]').forEach((r) => (r.checked = r.value === mode));
+  const gb = (ai.missing / 1e9).toFixed(1);
+  $("choice-size").textContent = ai.missing ? `One-time download · ${gb} GB` : "Already downloaded";
+
+  let banner = "", canDownload = false, canEmbed;
+  if (mode === "builtin") {
+    canEmbed = ai.embed;
+    if (ai.missing) {
+      banner = offline
+        ? "The built-in AI models are not downloaded yet: connect to the internet and log in again to set them up."
+        : `Set up the built-in AI: a one-time ${gb} GB download. Uploading and answers need it.`;
+      canDownload = !offline;
+    }
+    $("p-ai").textContent = ai.missing === 0
+      ? "Qwen3 4B Instruct (answers) and nomic-embed-text v1.5 (search), running inside the app. Ollama models also appear in the chat list."
+      : `Built-in models are not downloaded yet (${gb} GB).`;
+  } else {
+    canEmbed = ollamaEmbed;
+    if (!names.length) banner = "Ollama mode: Ollama is not running on this computer. Start it, then reopen Profile or log in again.";
+    else if (!ollamaEmbed) banner = "Ollama mode: search needs the embedding model. Run  ollama pull nomic-embed-text  then log in again.";
+    else if (!chat.length) banner = "Ollama mode: no chat model installed. Run e.g.  ollama pull qwen3:4b";
+    $("p-ai").textContent = "Search and answers use your Ollama models (search: nomic-embed-text).";
+  }
+  $("ai-banner").hidden = !banner;
+  $("ai-text").textContent = banner;
+  $("ai-download").hidden = !canDownload;
+  $("ai-download").textContent = `Download ${gb} GB`;
+  for (const id of ["add", "add2"]) $(id).disabled = offline || !canEmbed;
+
+  const sel = $("model");
+  const keep = sel.value;
+  sel.replaceChildren();
+  if (mode === "builtin") { const b = el("option", "", "Built-in · Qwen3 4B"); b.value = "builtin"; sel.append(b); }
+  for (const n of chat) { const o = el("option", "", "Ollama · " + n); o.value = n; sel.append(o); }
+  if (!sel.options.length) { const o = el("option", "", "No Ollama models"); o.value = ""; o.disabled = true; sel.append(o); }
+  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  const ul = $("p-models");
+  ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
+}
+
+// ---------------------------------------------------------------- upload
+async function addFiles(btn) {
+  await run(btn, "Working…", async () => {
+    let results;
+    busy = true;
+    try { results = await invoke("add_files"); } finally { hideProgress(); }
+    if (!results.length) return;
+    const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.name}${r.message ? ": " + r.message : ": encrypted, embedded and uploaded"}`);
+    say(lines.join("\n"), results.every((r) => r.ok && !r.message));
+    renderFiles(await invoke("list"));
+  });
+}
+$("add").onclick = () => addFiles($("add"));
+$("ai-download").onclick = () => run($("ai-download"), "Downloading…", async () => {
+  busy = true;
+  try { await invoke("ai_download"); } finally { hideProgress(); }
+  say("Local AI is ready.", true);
+  await loadModels();
+});
+$("add2").onclick = () => addFiles($("add2"));
+$("form-profile").addEventListener("submit", (e) => {
+  e.preventDefault();
+  run(e.submitter, "Encrypting…", async () => { await saveProfile(e.target); say("Details saved (encrypted).", true); });
+});
+
+// ---------------------------------------------------------------- AI engine choice
+async function setAiMode(mode) {
+  await invoke("set_ai_mode", { mode });
+  await loadModels();
+}
+function chooseAi() {
+  return new Promise((resolve) => {
+    const d = $("ai-choice");
+    d.querySelectorAll(".choice").forEach((b) => (b.onclick = async () => {
+      d.close();
+      try { await setAiMode(b.dataset.mode); } catch (e) { say(String(e)); }
+      resolve();
+    }));
+    d.showModal();
+  });
+}
+$("ai-choice").addEventListener("cancel", (e) => e.preventDefault()); // a choice is needed once
+document.querySelectorAll('input[name="ai-mode"]').forEach((r) => r.addEventListener("change", () =>
+  run(null, "", async () => { await setAiMode(r.value); say(r.value === "builtin" ? "Using the built-in AI." : "Using Ollama.", true); })));
+
+// ---------------------------------------------------------------- first-run setup
+function openSetup(s, p) {
+  const f = $("form-setup");
+  f.display_name.value = p.display_name; f.email.value = p.email || s.email || "";
+  $("setup").showModal();
+}
+$("setup-skip").onclick = () => $("setup").close();
+$("form-setup").addEventListener("submit", (e) => {
+  e.preventDefault();
+  run(e.submitter, "Encrypting…", async () => {
+    await saveProfile(e.target);
+    $("setup").close();
+    say("You are all set. Add a document to get started.", true);
+  });
+});
+
+$("refresh").onclick = () => run($("refresh"), "…", async () => renderFiles(await invoke("refresh")));
+
+// ---------------------------------------------------------------- files
+function renderFiles(list) {
+  docs = list;
+  const box = $("files");
+  box.replaceChildren();
+  $("count").textContent = `${list.length} file${list.length === 1 ? "" : "s"}`;
+  if (!list.length) return box.append(el("div", "empty", "No files yet. Add a PDF, DOCX, TXT, MD or CSV file."));
+  for (const d of list) {
+    const card = el("div", "card file");
+    const top = el("div", "file-top");
+    top.append(el("div", `icon ${d.kind}`, d.kind === "other" ? "FILE" : d.kind.toUpperCase()));
+    const info = el("div");
+    info.append(el("div", "name", d.name), el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleString()}`));
+    top.append(info);
+    const tag = el("span", `tag ${d.chunks ? "yes" : "no"}`, d.chunks ? `searchable · ${d.chunks} chunks` : "stored only");
+    const acts = el("div", "row");
+    if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
+    acts.append(button("Save", "", (b) => run(b, "…", async () => {
+      readName = d.name;
+      let saved;
+      busy = true;
+      try { saved = await invoke("save_as", { docId: d.doc_id }); } finally { hideProgress(); }
+      if (saved) say(`Saved ${d.name} (decrypted).`, true);
+    })));
+    acts.append(button("Delete", "danger", (b) => {
+      if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on this computer. This cannot be undone.`)) return;
+      return run(b, "Erasing…", async () => { await invoke("delete", { docId: d.doc_id }); renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
+    }));
+    card.append(top, tag, acts);
+    box.append(card);
+  }
+}
+
+let pdfUrl = null;
+async function openDoc(docId, btn) {
+  readName = (docs.find((d) => d.doc_id === docId) || {}).name || "";
+  busy = true;
+  showProgress("read");
+  const r = await run(btn, "Decrypting…", () => invoke("view", { docId }));
+  hideProgress();
+  if (!r) return;
+  $("viewer-title").textContent = r.name;
+  const txt = $("viewer-text"), pdf = $("viewer-pdf");
+  if (r.pdf_b64) {
+    const bytes = Uint8Array.from(atob(r.pdf_b64), (c) => c.charCodeAt(0));
+    pdfUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
+    pdf.src = pdfUrl; pdf.hidden = false; txt.hidden = true;
+  } else {
+    txt.textContent = r.text; txt.hidden = false; pdf.hidden = true;
+  }
+  $("viewer").showModal();
+}
+function closeViewer() {
+  $("viewer").close();
+  $("viewer-text").textContent = ""; $("viewer-pdf").src = "about:blank";
+  if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
+}
+$("viewer-close").onclick = closeViewer;
+$("viewer").addEventListener("cancel", (e) => { e.preventDefault(); closeViewer(); });
+
+// ---------------------------------------------------------------- chat
+function agentMsg(text) {
+  const m = el("div", "msg agent");
+  m.append(el("strong", "", "Vault"), el("p", "", text));
+  return m;
+}
+$("form-ask").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const f = e.target;
+  const q = f.question.value.trim();
+  if (!q) return;
+  const chat = $("chat");
+  const u = el("div", "msg user"); u.append(el("strong", "", "You"), el("p", "", q));
+  const thinking = agentMsg("Thinking"); thinking.classList.add("thinking");
+  chat.append(u, thinking); chat.scrollTop = chat.scrollHeight;
+  f.question.value = "";
+  run(e.submitter, "…", async () => {
+    const a = await invoke("ask", { question: q, model: f.model.value });
+    const m = agentMsg(a.answer);
+    const src = el("div", "sources");
+    for (const s of a.sources.filter((s, i, all) => all.findIndex((x) => x.doc_id === s.doc_id) === i)) {
+      const row = el("div", "source");
+      row.append(el("span", "", `${s.name} · relevance ${s.score.toFixed(2)}`), button("Decrypt & open", "", (b) => openDoc(s.doc_id, b)));
+      src.append(row);
+    }
+    if (a.sources.length) m.append(src);
+    thinking.replaceWith(m);
+  }, (err) => thinking.replaceWith(agentMsg("Error: " + err)));
+  chat.scrollTop = chat.scrollHeight;
+});
+$("form-ask").question.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); $("form-ask").requestSubmit(); }
+});
+
+// ---------------------------------------------------------------- profile
+$("remember").addEventListener("change", (e) => run(null, "", async () => {
+  await invoke("set_remember", { on: e.target.checked });
+  say(e.target.checked ? "This device will remember your vault key." : "This device no longer remembers your vault key.", true);
+}));
+
+boot().catch((e) => authNote(String(e)));

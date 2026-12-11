@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = ["crates/sv-core", "crates/sv-client", "crates/sv-app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+# Licence and authors are to be decided by the project owners (DESIGN.md U9).
+
+[workspace.dependencies]
+# Cryptographic dependencies are pinned exactly; Cargo.lock pins the rest.
+aes-gcm = { version = "=0.11.1", default-features = false, features = ["aes", "alloc", "zeroize"] }
+aead-stream = { version = "=0.6.0", features = ["alloc"] }
+argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
+hkdf = "=0.13.0"
+base64ct = { version = "=1.8.3", features = ["alloc"] }
+sha2 = "=0.11.3"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["fast", "zeroize"] }
+getrandom = "=0.4.4"
+zeroize = { version = "=1.9.2", features = ["derive"] }
+unicode-normalization = "=0.1.26"
+uuid = "1.29.3"
+thiserror = "2.0.21"
+hex = "0.4.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sv-core = { path = "crates/sv-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+
+# Cryptographic dependencies are compiled with optimisation even in debug/test builds,
+# so that multi-megabyte STREAM tests and Argon2id run at realistic speed.
+[profile.dev.package."*"]
+opt-level = 3
