@@ -1115,9 +1115,9 @@ impl Vault {
             .iter()
             .map(|(i, _)| self.chunks[*i].text.as_str())
             .collect();
-        let answer = match &self.s.ep.models {
-            Some(dir) if model.is_empty() || model == local_ai::BUILTIN => local_ai::chat(
-                &local_ai::path(dir, &local_ai::CHAT),
+        let answer = match (&self.s.ep.models, local_ai::chat_model(model)) {
+            (Some(dir), Some(m)) => local_ai::chat(
+                &local_ai::path(dir, &m),
                 rag::SYSTEM_PROMPT,
                 &rag::build_prompt(&contexts, question),
             )?,

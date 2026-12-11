@@ -397,6 +397,17 @@ struct AiStatus {
     missing: u64,
     /// The built-in chat model on this device (smaller on phones).
     chat_label: &'static str,
+    /// Every built-in chat model on this device (phones also offer a fast one).
+    builtin: Vec<BuiltinModel>,
+}
+
+#[derive(Serialize)]
+struct BuiltinModel {
+    /// The model name the UI sends to `ask` and `ai_download`.
+    id: &'static str,
+    label: &'static str,
+    size: u64,
+    ready: bool,
 }
 
 #[tauri::command(async)]
@@ -431,14 +442,26 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
         chat,
         missing,
         chat_label: local_ai::CHAT.label,
+        builtin: local_ai::CHAT_MODELS
+            .iter()
+            .map(|(id, m)| BuiltinModel {
+                id,
+                label: m.label,
+                size: m.size,
+                ready: local_ai::ready(&dir, m),
+            })
+            .collect(),
     })
 }
 
-/// Download (or resume) the built-in models, emitting "progress" events with op "setup".
+/// Download (or resume) the embedding model and a built-in chat model (`model`, default the
+/// main one), emitting "progress" events with op "setup".
 #[tauri::command(async)]
-fn ai_download(app: AppHandle) -> Res<()> {
+fn ai_download(app: AppHandle, model: Option<String>) -> Res<()> {
     let dir = models_dir(&app)?;
-    let files = [local_ai::EMBED, local_ai::CHAT];
+    let chat = local_ai::chat_model(model.as_deref().unwrap_or_default())
+        .ok_or("unknown built-in model")?;
+    let files = [local_ai::EMBED, chat];
     for (i, m) in files.iter().enumerate() {
         let p = progress(&app, "setup", m.label, i, files.len());
         p("downloading", Some(0));

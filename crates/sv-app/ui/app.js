@@ -10,6 +10,19 @@ const phone = /Android/i.test(navigator.userAgent);
 if (phone) document.documentElement.classList.add("mobile");
 const device = phone ? "this phone" : "this computer";
 if (phone) document.querySelectorAll(".device").forEach((e) => (e.textContent = device));
+// Phones: while the keyboard is up (a text field has focus), html.typing hides the tab bar and
+// other chrome so the field and what it belongs to keep the space; the field scrolls into view.
+if (phone) {
+  const typing = (el) => el && el.matches("input:not([type=checkbox]):not([type=radio]), textarea");
+  document.addEventListener("focusin", (e) => {
+    if (!typing(e.target)) return;
+    document.documentElement.classList.add("typing");
+    setTimeout(() => e.target.scrollIntoView({ block: "nearest" }), 350); // after the keyboard opens
+  });
+  document.addEventListener("focusout", () => setTimeout(() => {
+    if (!typing(document.activeElement)) document.documentElement.classList.remove("typing");
+  }, 50));
+}
 let creating = false;     // the password step creates a new vault
 let justCreated = false;
 let docs = [];
@@ -317,12 +330,36 @@ async function loadModels() {
   const sel = $("model");
   const keep = sel.value;
   sel.replaceChildren();
-  if (mode === "builtin") { const b = el("option", "", "Built-in · " + ai.chat_label); b.value = "builtin"; sel.append(b); }
+  if (mode === "builtin") {
+    // The default built-in model always shows; extra ones (the phone's fast model) once downloaded.
+    for (const m of ai.builtin.filter((m, i) => i === 0 || m.ready)) {
+      const o = el("option", "", `Built-in · ${m.label}${m.id === "builtin-fast" ? " · fast" : ""}`);
+      o.value = m.id; sel.append(o);
+    }
+  }
   for (const n of chat) { const o = el("option", "", "Ollama · " + n); o.value = n; sel.append(o); }
   if (!sel.options.length) { const o = el("option", "", "No Ollama models"); o.value = ""; o.disabled = true; sel.append(o); }
   if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
+  renderExtraModels(mode === "builtin" && !ai.missing ? ai.builtin.slice(1) : []);
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
+}
+
+// Profile: optional extra built-in models (phones: Qwen3 0.6B, faster but less accurate).
+function renderExtraModels(models) {
+  $("p-extra").replaceChildren(...models.map((m) => {
+    const row = el("div", "extra-model");
+    row.append(el("span", "", `${m.label} · fast: answers about 3× sooner, less accurate.`));
+    if (m.ready) row.append(el("span", "muted small", "Downloaded · pick it above the question box"));
+    else row.append(button(`Download ${(m.size / 1e9).toFixed(1)} GB`, "", (b) => run(b, "Downloading…", async () => {
+      busy = true;
+      try { await invoke("ai_download", { model: m.id }); } finally { hideProgress(); }
+      say(`${m.label} is ready: choose it next to the question box.`, true);
+      await loadModels();
+    })));
+    return row;
+  }));
 }
 
 // ---------------------------------------------------------------- upload

@@ -63,10 +63,36 @@ pub const PHONE_CHAT: ModelFile = ModelFile {
     sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
 };
 
+/// The optional fast Android chat model: about 3x quicker than 1.7B, weaker answers.
+pub const PHONE_FAST: ModelFile = ModelFile {
+    label: "Qwen3 0.6B",
+    file: "Qwen3-0.6B-Q4_K_M.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-0.6B-GGUF/resolve/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
+    size: 396_705_472,
+    sha256: "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
+};
+
 /// Name stored in index records for vectors made by `EMBED`.
 pub const EMBED_MODEL: &str = "nomic-embed-text-v1.5";
 /// Chat model name the UI sends for the built-in model (anything else is an Ollama model).
 pub const BUILTIN: &str = "builtin";
+/// Model name the UI sends for the faster, smaller built-in model (phones only).
+pub const BUILTIN_FAST: &str = "builtin-fast";
+
+/// The built-in chat models on this device, by the name the UI sends; the first is the default.
+#[cfg(not(target_os = "android"))]
+pub const CHAT_MODELS: &[(&str, ModelFile)] = &[(BUILTIN, CHAT)];
+#[cfg(target_os = "android")]
+pub const CHAT_MODELS: &[(&str, ModelFile)] = &[(BUILTIN, PHONE_CHAT), (BUILTIN_FAST, PHONE_FAST)];
+
+/// The built-in chat model for a UI model name ("" means the default); `None` for Ollama names.
+pub fn chat_model(name: &str) -> Option<ModelFile> {
+    let name = if name.is_empty() { BUILTIN } else { name };
+    CHAT_MODELS
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, m)| *m)
+}
 
 const EMBED_CTX: u32 = 2048;
 // Phones: half the context, so the KV cache stays near 0.5 GB (5 excerpts + answer fit).
@@ -389,6 +415,17 @@ mod tests {
     }
 
     #[test]
+    fn chat_model_names() {
+        assert_eq!(chat_model("").map(|m| m.file), Some(CHAT.file));
+        assert_eq!(chat_model(BUILTIN).map(|m| m.file), Some(CHAT.file));
+        assert!(chat_model("qwen3:4b").is_none()); // an Ollama model
+        assert_eq!(
+            chat_model(BUILTIN_FAST).is_some(),
+            cfg!(target_os = "android")
+        );
+    }
+
+    #[test]
     fn think_blocks_are_removed() {
         assert_eq!(strip_think("<think>\n\n</think>\n\nAt 7 pm."), "At 7 pm.");
         assert_eq!(strip_think("  <think>hmm</think>Yes"), "Yes");
@@ -398,7 +435,7 @@ mod tests {
 
     #[test]
     fn pins_look_right() {
-        for m in [EMBED, CHAT, PHONE_CHAT] {
+        for m in [EMBED, CHAT, PHONE_CHAT, PHONE_FAST] {
             assert_eq!(m.sha256.len(), 64);
             assert!(m.url.ends_with(m.file) && m.url.starts_with("https://huggingface.co/"));
         }

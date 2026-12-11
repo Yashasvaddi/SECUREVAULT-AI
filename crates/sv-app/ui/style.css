@@ -364,8 +364,17 @@ html.mobile { background: #e9e8f8; }
 .mobile .chat { min-height: 120px; }
 /* No Ollama on a phone: the built-in model is the only engine, so no picker or switch. */
 .mobile .composer { grid-template-columns: 1fr auto; }
-.mobile .composer select, .mobile .choice[data-mode="ollama"], .mobile .segmented { display: none; }
+.mobile .composer select { grid-column: 1 / -1; }
+.mobile .choice[data-mode="ollama"], .mobile .segmented { display: none; }
 .mobile .choices { grid-template-columns: 1fr; }
 .mobile .ollama-only { display: none; }
+#p-extra:empty { display: none; }
+/* Phones, keyboard up (app.js sets html.typing): give the screen to the field being typed in. */
+.mobile.typing .sidebar, .mobile.typing #view-chat .upload, .mobile.typing .hero, .mobile.typing .aurora { display: none; }
+.mobile.typing .content { padding-bottom: 10px; }
+.mobile.typing #landing { padding-top: calc(env(safe-area-inset-top) + 14px); padding-bottom: 14px; }
+/* Scrolling views end clear of the floating tab bar. */
+.mobile .cards, .mobile .files { padding-bottom: calc(env(safe-area-inset-bottom) + 96px); }
+.extra-model { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding-top: 10px; border-top: 1px solid var(--line); font-size: .84rem; color: var(--ink-2); }
 /* shortcut: "Remember this device" needs Android Keystore, which comes with mobile sign-in. */
 .mobile .desktop-only { display: none; }
