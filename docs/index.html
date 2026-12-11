@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SecureVault AI · Private documents, private AI</title>
+  <meta name="description" content="SecureVault AI encrypts your documents on your own computer, stores them in your own Google Drive, and answers questions about them with an AI that runs on your device.">
+  <meta property="og:title" content="SecureVault AI">
+  <meta property="og:description" content="Encrypted documents in your own Google Drive, with an AI that runs on your computer.">
+  <meta name="theme-color" content="#eaf3fd">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="nav glass">
+  <a class="brand" href="#top" aria-label="SecureVault AI home">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z" fill="#0b1220"/><path d="M9.5 11V9.5a2.5 2.5 0 0 1 5 0V11" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="8.5" y="11" width="7" height="5.5" rx="1.4" fill="#fff"/></svg>
+    SecureVault AI
+  </a>
+  <nav aria-label="Sections">
+    <a href="#features">Features</a>
+    <a href="#how">How it works</a>
+    <a href="#privacy">Privacy</a>
+    <a href="#faq">FAQ</a>
+  </nav>
+  <a class="btn small solid dl-link" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+</header>
+
+<main id="top">
+  <!-- ============================================================ hero -->
+  <section class="hero">
+    <div class="hero-copy">
+      <p class="eyebrow"><span class="dot"></span> Free for Windows · open source</p>
+      <h1>Your documents,<br><span class="soft">sealed before they leave.</span></h1>
+      <p class="lead">SecureVault AI encrypts your files on your own computer, keeps them in your own
+        Google Drive, and answers questions about them with an AI that runs on your device.
+        No server of ours ever sees a thing.</p>
+      <div class="cta">
+        <a class="btn big solid dl-link" id="download" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3V5.5Zm0 13 7.5 1.1v-7H3v5.9Zm8.4 1.2L21 21v-8.4h-9.6v7.1Zm0-15.4v7.2H21V3l-9.6 1.3Z"/></svg>
+          <span>Download for Windows</span>
+        </a>
+        <a class="btn big glass-btn" href="https://github.com/Yashasvaddi/SECUREVAULT-AI">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a10 10 0 0 0-3.2 19.5c.5.1.7-.2.7-.5v-1.7c-2.8.6-3.4-1.3-3.4-1.3-.4-1.2-1.1-1.5-1.1-1.5-.9-.6.1-.6.1-.6 1 .1 1.5 1 1.5 1 .9 1.6 2.4 1.1 3 .9.1-.7.4-1.1.6-1.4-2.2-.3-4.6-1.1-4.6-5 0-1.1.4-2 1-2.7-.1-.3-.4-1.3.1-2.7 0 0 .8-.3 2.8 1a9.6 9.6 0 0 1 5 0c1.9-1.3 2.8-1 2.8-1 .5 1.4.2 2.4.1 2.7.6.7 1 1.6 1 2.7 0 3.9-2.3 4.7-4.6 5 .4.3.7.9.7 1.9V21c0 .3.2.6.7.5A10 10 0 0 0 12 2Z"/></svg>
+          <span>View source</span>
+        </a>
+      </div>
+      <p class="meta" id="dl-meta">Windows 10 and 11 · 64-bit · about 10 MB</p>
+    </div>
+
+    <!-- App preview, drawn in HTML (no screenshot needed) -->
+    <div class="preview glass" aria-hidden="true">
+      <div class="win-bar"><span></span><span></span><span></span><em>SecureVault AI</em></div>
+      <div class="win-body">
+        <aside class="win-side">
+          <b class="on">Ask</b><b>Files</b><b>Profile</b>
+        </aside>
+        <div class="win-main">
+          <div class="dial">
+            <svg viewBox="0 0 240 240">
+              <circle cx="120" cy="120" r="116" class="d-edge"/>
+              <g class="d-ticks" id="ticks"></g>
+              <circle cx="120" cy="120" r="88" class="d-inner"/>
+            </svg>
+            <svg viewBox="0 0 200 220" class="d-lock">
+              <defs><linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a4a52"/><stop offset=".5" stop-color="#2a2a30"/><stop offset="1" stop-color="#151518"/></linearGradient>
+              <linearGradient id="s" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b8b93"/><stop offset=".5" stop-color="#f5f5f7"/><stop offset="1" stop-color="#8b8b93"/></linearGradient></defs>
+              <path class="d-shackle" d="M55 100 V65 a45 45 0 0 1 90 0 V100" fill="none" stroke="url(#s)" stroke-width="16" stroke-linecap="round"/>
+              <rect x="22" y="96" width="156" height="110" rx="24" fill="url(#m)"/>
+              <circle cx="100" cy="146" r="13" fill="#0a0a0c"/><path d="M95 150 L100 170 L105 150 Z" fill="#0a0a0c"/>
+            </svg>
+          </div>
+          <div class="bubble me">Where does the team meet on Friday?</div>
+          <div class="bubble ai"><small>Vault</small>At the old lighthouse, 7 pm. Bring the blue map.
+            <span class="src">trip-notes.pdf · relevance 0.82</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================================================ trust strip -->
+  <section class="strip">
+    <span>AES-256-GCM encryption</span><span>Argon2id key derivation</span><span>Runs on your GPU</span><span>Works offline</span><span>Open source (Rust)</span>
+  </section>
+
+  <!-- ============================================================ features -->
+  <section id="features" class="section">
+    <h2>Everything stays yours.</h2>
+    <p class="sub">A vault for your documents and a private assistant that reads them, without handing either to anyone.</p>
+    <div class="grid">
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg></span>
+        <h3>Encrypted on your device</h3>
+        <p>Every file is sealed with AES-256-GCM before it leaves your computer. Keys come from your vault password, which never leaves the device.</p>
+      </article>
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M7 18a4.5 4.5 0 0 1-.6-9 6 6 0 0 1 11.5 1.6A3.8 3.8 0 0 1 17.5 18H7Z"/></svg></span>
+        <h3>Your own Google Drive</h3>
+        <p>Files live in a folder in your Drive, as ciphertext. Sign in on another PC with Google and your vault password, and everything is there.</p>
+      </article>
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/></svg></span>
+        <h3>A private AI, built in</h3>
+        <p>Ask questions and get answers with sources. The built-in model (Qwen3 4B) runs on your GPU or CPU; or use the models you already have in Ollama.</p>
+      </article>
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></span>
+        <h3>Delete means gone</h3>
+        <p>Deleting a document removes it from Drive and erases its text and embeddings from the search index, including Drive's older copies.</p>
+      </article>
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M2 8.5a15 15 0 0 1 20 0M5.5 12a10 10 0 0 1 13 0M9 15.5a5 5 0 0 1 6 0"/><path d="M3 3l18 18"/></svg></span>
+        <h3>Opens without internet</h3>
+        <p>No connection? Open your last vault from this computer's encrypted copy, browse your files and keep asking questions.</p>
+      </article>
+      <article class="card glass">
+        <span class="ic"><svg viewBox="0 0 24 24"><path d="M14 3h-4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2ZM11 17h2"/></svg></span>
+        <h3>PDF, Word, text and more</h3>
+        <p>Add PDF, DOCX, TXT, Markdown and CSV files. They are read and indexed on your computer, then encrypted and uploaded.</p>
+      </article>
+    </div>
+  </section>
+
+  <!-- ============================================================ how -->
+  <section id="how" class="section">
+    <h2>Up and running in a minute.</h2>
+    <ol class="steps">
+      <li class="glass"><b>1</b><h3>Install</h3><p>Download the installer and run it. No administrator rights needed.</p></li>
+      <li class="glass"><b>2</b><h3>Sign in &amp; lock</h3><p>Continue with Google, then choose a vault password. It encrypts everything and cannot be recovered, so keep it safe.</p></li>
+      <li class="glass"><b>3</b><h3>Pick your AI</h3><p>Download the built-in models once (2.6 GB), or use Ollama if you already run it.</p></li>
+      <li class="glass"><b>4</b><h3>Add &amp; ask</h3><p>Drop in documents and ask questions. Answers cite the files they came from.</p></li>
+    </ol>
+  </section>
+
+  <!-- ============================================================ privacy -->
+  <section id="privacy" class="section privacy glass">
+    <div>
+      <h2>What leaves your computer, and what doesn't.</h2>
+      <p class="sub">Plainly, so you can judge for yourself.</p>
+    </div>
+    <div class="cols">
+      <div>
+        <h3 class="yes">Stays on your computer</h3>
+        <ul>
+          <li>Your vault password and the keys made from it</li>
+          <li>The readable text of your documents</li>
+          <li>Your questions and the AI's answers</li>
+          <li>The AI models themselves</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="no">Goes to your Google Drive</h3>
+        <ul>
+          <li>Encrypted documents (unreadable without your password)</li>
+          <li>An encrypted search index and an encrypted profile</li>
+          <li>File sizes and the times they were stored, which Drive can see</li>
+        </ul>
+      </div>
+    </div>
+    <p class="fine">SecureVault AI has no server and no account system of its own. Google sign-in is used only
+      to reach your Drive, with access limited to the files this app creates. The code is open source;
+      it has not had an independent security audit yet.</p>
+  </section>
+
+  <!-- ============================================================ faq -->
+  <section id="faq" class="section">
+    <h2>Questions</h2>
+    <div class="faq">
+      <details class="glass"><summary>Windows says "Windows protected your PC". Is that normal?</summary>
+        <p>Yes. The installer is not code-signed yet, so SmartScreen does not recognise the publisher. Click <b>More info</b>, then <b>Run anyway</b>.</p></details>
+      <details class="glass"><summary>Google says the app is unverified or blocks my account.</summary>
+        <p>SecureVault AI is in early access: Google lets only invited testers sign in until the app completes Google's verification. Ask the developer to add your Gmail address.</p></details>
+      <details class="glass"><summary>What if I forget my vault password?</summary>
+        <p>It cannot be recovered or reset: nobody else ever has it, which is the point. If "Remember this device" is on, this PC can still open the vault with Google alone, so you can save your files.</p></details>
+      <details class="glass"><summary>Do I need a powerful computer?</summary>
+        <p>No. Any recent Windows 10 or 11 PC works. A graphics card makes answers faster; without one the AI runs on the processor. The built-in models need about 2.6 GB of disk space.</p></details>
+      <details class="glass"><summary>Is there a Mac version?</summary>
+        <p>Not yet. It is planned.</p></details>
+    </div>
+  </section>
+
+  <!-- ============================================================ final cta -->
+  <section class="final glass">
+    <h2>Lock it down. Ask it anything.</h2>
+    <a class="btn big solid dl-link" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3V5.5Zm0 13 7.5 1.1v-7H3v5.9Zm8.4 1.2L21 21v-8.4h-9.6v7.1Zm0-15.4v7.2H21V3l-9.6 1.3Z"/></svg>
+      <span>Download for Windows</span>
+    </a>
+    <p class="meta" id="dl-meta-2">Free · open source</p>
+  </section>
+</main>
+
+<footer>
+  <span>SecureVault AI</span>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases">All releases</a>
+</footer>
+
+<script src="site.js"></script>
+</body>
+</html>
