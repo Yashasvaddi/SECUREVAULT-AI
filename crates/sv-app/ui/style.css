@@ -1,8 +1,9 @@
-/* SecureVault AI: sky glass. White-to-sky gradient over Windows Acrylic (see main.rs), frosted
-   white panels, deep ink text and controls; sky blue is a sparing accent only. */
+/* SecureVault AI: lavender, powder blue and peach glass. Lavender-to-powder-blue gradient over Windows Acrylic (see main.rs), frosted
+   white panels, deep ink text and controls; powder blue and peach are sparing accents. */
 :root {
   --ink: #0b1220; --ink-2: #334155; --muted: #5f6f86; --faint: #8a98ad;
-  --solid: #0b1220; --on-solid: #ffffff; --sky: #2b8ee8; --sky-soft: rgba(43,142,232,.14);
+  --solid: #0b1220; --on-solid: #ffffff; --sky: #3f6fb3; --sky-soft: rgba(141,185,240,.3);
+  --powder: #8db9f0; --lavender: #e9e8f8; --peach: #f5b69e;
   --ok: #15803d; --warn: #a16207; --bad: #c62828;
   --glass: rgba(255,255,255,.42); --glass-2: rgba(255,255,255,.66);
   --edge: rgba(255,255,255,.85); --line: rgba(15,23,42,.09); --line-hi: rgba(15,23,42,.18);
@@ -16,7 +17,7 @@
 html, body { height: 100%; }
 html { background: transparent; }
 body { font: 14.5px/1.5 "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; color: var(--ink);
-  background: linear-gradient(180deg, rgba(255,255,255,.94) 0%, rgba(250,252,255,.92) 12%, rgba(226,237,251,.9) 45%, rgba(176,212,248,.9) 78%, rgba(134,200,251,.92) 100%);
+  background: linear-gradient(180deg, rgba(250,249,254,.94) 0%, rgba(233,232,248,.92) 28%, rgba(200,214,245,.9) 62%, rgba(141,185,240,.92) 100%);
   overflow: hidden; -webkit-font-smoothing: antialiased; user-select: none; }
 input, textarea, pre, .msg p, .who, #p-user { user-select: text; }
 [hidden] { display: none !important; }
@@ -32,8 +33,8 @@ svg { flex: none; }
 .aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
 .aurora i { position: absolute; border-radius: 50%; filter: blur(100px); animation: drift 40s var(--ease) infinite alternate; }
 .aurora i:nth-child(1) { width: 55vmax; height: 55vmax; left: -18vmax; top: -30vmax; background: rgba(255,255,255,.9); }
-.aurora i:nth-child(2) { width: 45vmax; height: 45vmax; right: -16vmax; bottom: -26vmax; background: rgba(120,190,255,.45); animation-delay: -15s; }
-.aurora i:nth-child(3) { width: 30vmax; height: 30vmax; left: 35%; top: 45%; background: rgba(255,255,255,.35); animation-duration: 55s; }
+.aurora i:nth-child(2) { width: 45vmax; height: 45vmax; right: -16vmax; bottom: -26vmax; background: rgba(245,182,158,.7); animation-delay: -15s; }
+.aurora i:nth-child(3) { width: 30vmax; height: 30vmax; left: 35%; top: 45%; background: rgba(141,185,240,.3); animation-duration: 55s; }
 .aurora i:nth-child(4) { display: none; }
 @keyframes drift { to { transform: translate(5vmax, 4vmax) scale(1.08); } }
 
@@ -56,7 +57,7 @@ svg { flex: none; }
 
 /* ---------- buttons & forms */
 .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 10px;
-  padding: 10px 18px; border-radius: 999px; font: 600 .88rem/1 inherit; color: var(--ink); cursor: pointer;
+  padding: 10px 18px; border-radius: 999px; font: inherit; font-weight: 600; font-size: .88rem; line-height: 1.25; color: var(--ink); cursor: pointer;
   background: rgba(255,255,255,.7); border: 1px solid var(--line); box-shadow: 0 1px 0 #fff inset, 0 4px 12px -8px rgba(20,60,120,.4);
   transition: transform .2s var(--ease), background .2s, border-color .2s, box-shadow .2s; }
 .btn:hover { background: #fff; border-color: var(--line-hi); box-shadow: 0 1px 0 #fff inset, 0 8px 18px -10px rgba(20,60,120,.45); }
@@ -104,7 +105,7 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 .pulse { width: 6px; height: 6px; border-radius: 50%; background: #22c55e; animation: breathe 3s ease-in-out infinite; }
 @keyframes breathe { 50% { opacity: .35; } }
 .hero h1 { font-size: clamp(2.4rem, 4.6vw, 4rem); line-height: 1.02; margin-bottom: 22px; font-weight: 600; letter-spacing: -.045em; }
-.grad { color: #7d8ba3; }
+.grad { color: #5a7fb8; background: linear-gradient(90deg, #3f6fb3, #6a8fd0 45%, #c4664a); -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent; }
 .lead { color: var(--muted); font-size: 1.02rem; line-height: 1.7; max-width: 520px; margin-bottom: 34px; }
 .features { list-style: none; display: grid; gap: 10px; max-width: 520px; }
 .feat { display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; }
@@ -130,7 +131,7 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 .tick.on { stroke: var(--ink); }
 .index { fill: var(--sky); }
 .ring-inner { fill: rgba(255,255,255,.7); stroke: rgba(15,23,42,.06); stroke-width: 1; }
-.ripple { fill: none; stroke: var(--sky); stroke-width: 2; opacity: 0; transform-box: view-box; transform-origin: 120px 120px; }
+.ripple { fill: none; stroke: var(--peach); stroke-width: 2; opacity: 0; transform-box: view-box; transform-origin: 120px 120px; }
 .padlock { width: 76px; left: 46px; top: 36px; overflow: visible; filter: drop-shadow(0 12px 14px rgba(11,18,32,.35)); }
 .keyhole { fill: #0a0a0c; }
 .glint { animation: glint 6s 1.5s ease-in-out infinite; }
@@ -142,14 +143,14 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 @keyframes combo { 0% { transform: rotate(0); } 55% { transform: rotate(-200deg); } 100% { transform: rotate(-110deg); } }
 .lock.unlocking .padlock { animation: tension .72s ease-in-out both; }
 @keyframes tension { 60% { transform: scale(.97); } 100% { transform: scale(1); } }
-/* unlocked: shackle springs, two rings of sky light, a soft bloom */
+/* unlocked: shackle springs, two rings of peach light, a soft bloom */
 .lock.unlocked #bezel { animation: none; transform: rotate(-110deg); }
 .lock.unlocked .tick { stroke: var(--sky); }
 .lock.unlocked #shackle-path { transform: translateY(-16px) rotate(28deg); }
 .lock.unlocked .ripple { animation: ripple 1s var(--ease) both; }
 .lock.unlocked .ripple.r2 { animation-delay: .18s; }
 @keyframes ripple { 0% { opacity: .9; transform: scale(.9); } 100% { opacity: 0; transform: scale(1.55); } }
-.lock::after { content: ""; position: absolute; inset: 20%; border-radius: 50%; background: radial-gradient(circle, rgba(43,142,232,.45), transparent 70%);
+.lock::after { content: ""; position: absolute; inset: 20%; border-radius: 50%; background: radial-gradient(circle, rgba(245,182,158,.6), rgba(141,185,240,.35) 45%, transparent 70%);
   filter: blur(22px); opacity: 0; z-index: -1; transition: opacity .6s; }
 .lock.unlocked::after { opacity: 1; }
 /* denied: a short shake and the ticks flash red */
@@ -290,7 +291,7 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
 .choice { position: relative; text-align: left; display: flex; flex-direction: column; gap: 8px; padding: 22px 20px 18px; border-radius: 18px; cursor: pointer;
   color: var(--ink); font: inherit; background: rgba(255,255,255,.7); border: 1px solid var(--line); box-shadow: 0 1px 0 #fff inset;
   transition: transform .22s var(--ease), border-color .22s, box-shadow .22s; }
-.choice:hover { transform: translateY(-2px); border-color: var(--sky); box-shadow: 0 1px 0 #fff inset, 0 20px 36px -22px rgba(20,60,120,.6); }
+.choice:hover { transform: translateY(-2px); border-color: var(--powder); box-shadow: 0 1px 0 #fff inset, 0 20px 36px -22px rgba(20,60,120,.6); }
 .choice strong { font-size: 1.1rem; font-weight: 600; }
 .choice span { color: var(--muted); font-size: .85rem; line-height: 1.5; }
 .choice em { margin-top: auto; padding-top: 6px; font-style: normal; font-size: .76rem; font-weight: 600; color: var(--sky); }
@@ -322,7 +323,7 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
 .steps li.active { color: var(--ink); font-weight: 600; }
 .steps li.active::before { border-color: var(--sky); border-top-color: transparent; animation: spin .8s linear infinite; }
 .pbar { align-self: stretch; height: 4px; background: rgba(15,23,42,.08); border-radius: 4px; overflow: hidden; }
-.pbar div { height: 100%; width: 35%; border-radius: 4px; background: linear-gradient(90deg, var(--solid), var(--sky)); animation: slide 1.3s infinite ease-in-out; transition: width .25s var(--ease); }
+.pbar div { height: 100%; width: 35%; border-radius: 4px; background: linear-gradient(90deg, var(--powder), var(--peach)); animation: slide 1.3s infinite ease-in-out; transition: width .25s var(--ease); }
 .pbar.known div { animation: none; }
 @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
 

@@ -459,11 +459,11 @@ fn glass(app: &AppHandle) {
     };
     let fx = WindowEffectsConfig {
         effects: vec![Effect::Acrylic],
-        color: Some(Color(246, 249, 255, 90)),
+        color: Some(Color(240, 239, 251, 90)),
         ..Default::default()
     };
     if w.set_effects(fx).is_err() {
-        let _ = w.set_background_color(Some(Color(236, 243, 252, 255)));
+        let _ = w.set_background_color(Some(Color(233, 232, 248, 255)));
     }
 }
 
