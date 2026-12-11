@@ -80,7 +80,7 @@
       <div id="step-google" class="stack">
         <h2 class="card-title">Welcome back</h2>
         <p class="hint">Sign in with Google. Your encrypted files live in your own Drive; the vault password
-          you choose next never leaves this computer.</p>
+          you choose next never leaves <span class="device">this computer</span>.</p>
         <p class="note" id="auth-note" hidden></p>
         <button class="btn google wide" id="google" type="button">
           <svg viewBox="0 0 48 48" width="18" height="18" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9 3.5l6.7-6.7C35.6 2.4 30.2 0 24 0 14.6 0 6.6 5.4 2.6 13.3l7.8 6C12.3 13.6 17.7 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 3-2.3 5.5-4.8 7.2l7.5 5.8c4.4-4 7.1-10 7.1-17.5z"/><path fill="#FBBC05" d="M10.4 28.7c-.5-1.4-.8-3-.8-4.7s.3-3.3.8-4.7l-7.8-6C1 16.5 0 20.1 0 24s1 7.5 2.6 10.7l7.8-6z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.5-5.8c-2.1 1.4-4.8 2.3-8.4 2.3-6.3 0-11.7-4.1-13.6-9.8l-7.8 6C6.6 42.6 14.6 48 24 48z"/></svg>
@@ -97,7 +97,7 @@
         <input type="email" name="email" autocomplete="username" hidden>
         <label>Vault password <input name="password" id="password" type="password" required autocomplete="current-password"></label>
         <label class="create-only" hidden>Repeat password <input name="password2" type="password" autocomplete="new-password"></label>
-        <label class="check"><input type="checkbox" name="remember"> <span>Remember this device <span class="muted">· Google alone opens the vault here</span></span></label>
+        <label class="check desktop-only"><input type="checkbox" name="remember"> <span>Remember this device <span class="muted">· Google alone opens the vault here</span></span></label>
         <button class="btn primary wide" type="submit" id="auth-submit">Unlock</button>
         <button class="btn ghost wide" type="button" id="switch-account">Use another Google account</button>
       </form>
@@ -189,10 +189,10 @@
             <label><input type="radio" name="ai-mode" value="ollama"><span>Ollama</span></label>
           </div>
           <p class="muted small" id="p-ai"></p>
-          <p class="muted small">Installed in Ollama on this computer:</p>
-          <ul class="models" id="p-models"></ul>
+          <p class="muted small ollama-only">Installed in Ollama on this computer:</p>
+          <ul class="models ollama-only" id="p-models"></ul>
         </div>
-        <div class="glass card">
+        <div class="glass card desktop-only">
           <h3>This device</h3>
           <label class="check"><input type="checkbox" id="remember"> <span>Remember this device</span></label>
           <p class="muted small">Keeps your vault key in Windows Credential Manager so Google login works here

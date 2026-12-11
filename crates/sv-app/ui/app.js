@@ -5,8 +5,11 @@ const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
-// Android: phone layout (style.css "phone" section).
-if (/Android/i.test(navigator.userAgent)) document.documentElement.classList.add("mobile");
+// Android: phone layout (style.css "phone" section). No Ollama there: built-in AI only.
+const phone = /Android/i.test(navigator.userAgent);
+if (phone) document.documentElement.classList.add("mobile");
+const device = phone ? "this phone" : "this computer";
+if (phone) document.querySelectorAll(".device").forEach((e) => (e.textContent = device));
 let creating = false;     // the password step creates a new vault
 let justCreated = false;
 let docs = [];
@@ -117,9 +120,9 @@ function setPasswordStep(s) {
   f.email.value = s.email || "";
   $("pw-title").textContent = creating ? "Create your vault" : "Unlock your vault";
   $("pw-hint").textContent = creating
-    ? `Signed in as ${s.email}. Choose a vault password: it encrypts everything, it never leaves this computer, and it cannot be recovered if you forget it.`
+    ? `Signed in as ${s.email}. Choose a vault password: it encrypts everything, it never leaves ${device}, and it cannot be recovered if you forget it.`
     : s.offline
-      ? `Offline, opening ${s.email}'s vault from this computer. Enter your vault password.`
+      ? `Offline, opening ${s.email}'s vault from ${device}. Enter your vault password.`
       : `Signed in as ${s.email}. Enter your vault password to open your files.`;
   document.querySelectorAll(".create-only").forEach((e) => (e.hidden = !creating));
   f.password2.required = creating;
@@ -233,7 +236,9 @@ async function showApp(s) {
   renderFiles(await invoke("list"));
   await loadModels();
   const p = await loadProfile();
-  if ((await invoke("ai_status")).mode == null) await chooseAi();
+  const aiMode = (await invoke("ai_status")).mode;
+  if (phone && aiMode !== "builtin") { await invoke("set_ai_mode", { mode: "builtin" }); await loadModels(); }
+  else if (aiMode == null) await chooseAi();
   if (justCreated) openSetup(s, p);
   justCreated = false;
 }
@@ -293,7 +298,8 @@ async function loadModels() {
       canDownload = !offline;
     }
     $("p-ai").textContent = ai.missing === 0
-      ? `${ai.chat_label} (answers) and nomic-embed-text v1.5 (search), running inside the app. Ollama models also appear in the chat list.`
+      ? `${ai.chat_label} (answers) and nomic-embed-text v1.5 (search), running inside the app.` +
+        (phone ? "" : " Ollama models also appear in the chat list.")
       : `Built-in models are not downloaded yet (${gb} GB).`;
   } else {
     canEmbed = ollamaEmbed;
@@ -407,7 +413,7 @@ function renderFiles(list) {
       if (saved) say(`Saved ${d.name} (decrypted).`, true);
     })));
     acts.append(button("Delete", "danger", (b) => {
-      if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on this computer. This cannot be undone.`)) return;
+      if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
       return run(b, "Erasing…", async () => { await invoke("delete", { docId: d.doc_id }); renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
     }));
     card.append(top, tag, acts);
