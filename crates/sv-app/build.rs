@@ -12,8 +12,8 @@ fn main() {
     let mut lines = text.lines().map(|l| l.trim().to_string());
     let from_env = |k: &str| std::env::var(k).ok().filter(|v| !v.trim().is_empty());
     let id = from_env("SV_GOOGLE_CLIENT_ID").unwrap_or_else(|| lines.next().unwrap_or_default());
-    let secret = from_env("SV_GOOGLE_CLIENT_SECRET")
-        .unwrap_or_else(|| lines.next().unwrap_or_default());
+    let secret =
+        from_env("SV_GOOGLE_CLIENT_SECRET").unwrap_or_else(|| lines.next().unwrap_or_default());
     println!("cargo:rustc-env=SV_GOOGLE_CLIENT_ID={id}");
     println!("cargo:rustc-env=SV_GOOGLE_CLIENT_SECRET={secret}");
     if id.is_empty() {

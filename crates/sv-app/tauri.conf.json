@@ -47,6 +47,9 @@
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }
+    },
+    "android": {
+      "minSdkVersion": 26
     }
   }
 }

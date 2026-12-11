@@ -8,3 +8,6 @@
 /.sv_tunnel_token
 # Tauri generated schemas
 /crates/sv-app/gen/
+
+# Android project: generated on CI by `tauri android init`
+crates/sv-app/gen/android/

@@ -51,6 +51,7 @@ const HEADER: usize = 17; // doc_id (16) + op (1)
 const MAX_RECORD_PLAINTEXT: u64 = 64 * 1024 * 1024;
 const MAX_INDEX: u64 = 190 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 64 * 1024;
+#[cfg(windows)]
 const KEYRING_SERVICE: &str = "SecureVault AI";
 const BUNDLE_NAME: &str = "vault.sv";
 const INDEX_NAME: &str = "index.sv";
@@ -120,9 +121,32 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 
 // ---------------------------------------------------------------- remember this device (D2)
 
+#[cfg(windows)]
 fn keyring_entry(account_id: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYRING_SERVICE, account_id)
         .map_err(|e| Error(format!("Credential Manager: {e}")))
+}
+
+/// shortcut: no OS key store off Windows yet; Android Keystore comes with mobile sign-in.
+#[cfg(not(windows))]
+mod keyring {
+    pub struct Entry;
+    impl Entry {
+        pub fn set_secret(&self, _: &[u8]) -> Result<(), &'static str> {
+            Err("not available on this device yet")
+        }
+        pub fn get_secret(&self) -> Result<Vec<u8>, &'static str> {
+            Err("not available on this device yet")
+        }
+        pub fn delete_credential(&self) -> Result<(), &'static str> {
+            Ok(())
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn keyring_entry(_account_id: &str) -> Result<keyring::Entry> {
+    Ok(keyring::Entry)
 }
 
 fn remember_store(account_id: &str, amk: &AccountMasterKey) -> Result<()> {
