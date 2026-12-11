@@ -19,10 +19,18 @@ ureq = { version = "3", default-features = false, features = ["rustls", "json"] 
 pdf-extract = "0.12.1"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }  # DOCX reading only
 sha2.workspace = true
-# keyring v1 API, Windows Credential Manager only (DESIGN D2 "remember this device").
+
+[target.'cfg(windows)'.dependencies]
+# keyring v1 API, Windows Credential Manager (DESIGN D2 "remember this device").
 keyring = { version = "4.2.0", default-features = false, features = ["v1", "windows-native-keyring-store"] }
-# Built-in AI (llama.cpp). Vulkan runs on any recent GPU; llama.cpp falls back to the CPU.
+
+# Built-in AI (llama.cpp). Desktop: Vulkan on any recent GPU, falling back to the CPU.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["vulkan"] }
+
+# Android: CPU only, C++ runtime linked in so the APK needs no libc++_shared.so.
+[target.'cfg(target_os = "android")'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["android-static-stdcxx"] }
 
 [lints]
 workspace = true

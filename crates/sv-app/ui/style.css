@@ -185,7 +185,7 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 #app { position: absolute; inset: 40px 0 0 0; display: flex; gap: 14px; padding: 4px 14px 14px; animation: rise .6s var(--ease) both; }
 .sidebar { width: 224px; flex: none; display: flex; flex-direction: column; gap: 2px; padding: 12px 10px; }
 .nav { display: flex; align-items: center; gap: 12px; text-align: left; background: none; border: 1px solid transparent; color: var(--muted);
-  padding: 10px 13px; border-radius: 12px; font: 600 .9rem inherit; cursor: pointer; transition: .18s var(--ease); }
+  padding: 10px 13px; border-radius: 12px; font: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; transition: .18s var(--ease); }
 .nav svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linejoin: round; stroke-linecap: round; }
 .nav:hover { background: rgba(255,255,255,.55); color: var(--ink); }
 .nav.active { color: var(--on-solid); background: var(--solid); box-shadow: 0 10px 20px -12px rgba(11,18,32,.8); }
@@ -337,3 +337,23 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .pbar:not(.known) div { width: 100%; opacity: .4; }
 }
+
+/* ---------- phone (Android): no title bar, one column, bottom tab bar. app.js sets html.mobile. */
+html.mobile { background: #e9e8f8; }
+.mobile body { font-size: 15px; }
+.mobile .titlebar { display: none; }
+.mobile #landing { inset: 0; grid-template-columns: 1fr; gap: 22px; align-content: start;
+  padding: calc(env(safe-area-inset-top) + 28px) 18px calc(env(safe-area-inset-bottom) + 28px); }
+.mobile .hero h1 { font-size: 2.3rem; margin-bottom: 0; }
+.mobile .eyebrow { margin-bottom: 16px; }
+.mobile .lead, .mobile .features { display: none; }
+.mobile .login-card { max-width: none; padding: 24px 20px 22px; }
+.mobile #app { inset: 0; flex-direction: column; gap: 0; padding: calc(env(safe-area-inset-top) + 10px) 12px 0; }
+.mobile .content { padding: 4px 2px calc(env(safe-area-inset-bottom) + 92px); }
+.mobile .sidebar { position: fixed; z-index: 5; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 12px); width: auto;
+  flex-direction: row; align-items: center; justify-content: space-around; padding: 6px; border-radius: 24px; }
+.mobile .nav { flex: 1; flex-direction: column; gap: 3px; padding: 7px 4px; font-size: .72rem; justify-content: center; }
+.mobile .me { margin: 0; padding: 0 4px; border: 0; }
+.mobile .me .avatar, .mobile .me .who { display: none; }
+.mobile .view > h2, .mobile .view-head h2 { font-size: 1.35rem; }
+.mobile .glass-dialog { width: 100vw; height: 100dvh; max-width: none; max-height: none; border-radius: 0; }

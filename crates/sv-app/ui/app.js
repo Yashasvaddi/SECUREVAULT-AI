@@ -5,6 +5,8 @@ const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Android: phone layout (style.css "phone" section).
+if (/Android/i.test(navigator.userAgent)) document.documentElement.classList.add("mobile");
 let creating = false;     // the password step creates a new vault
 let justCreated = false;
 let docs = [];

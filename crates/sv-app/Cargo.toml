@@ -1,10 +1,15 @@
 [package]
 name = "sv-app"
-description = "SecureVault AI desktop app (Tauri 2)"
+description = "SecureVault AI app for Windows and Android (Tauri 2)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
+
+# Android loads the app as a shared library; the desktop binary links the rlib.
+[lib]
+name = "sv_app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
 sv-client = { path = "../sv-client" }
@@ -19,5 +24,12 @@ base64ct.workspace = true
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
-[lints]
-workspace = true
+# The workspace lints, except unsafe_code is deny (not forbid) so lib.rs can allow the
+# `no_mangle` JNI export that Tauri generates for Android.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
