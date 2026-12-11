@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
@@ -175,27 +176,65 @@ fn backend() -> Result<&'static LlamaBackend> {
     .map_err(|e| Error(format!("local AI failed to start: {e}")))
 }
 
-/// Loaded models stay in memory for the life of the process (loading takes seconds).
-fn model(file: &Path) -> Result<Arc<LlamaModel>> {
-    static M: OnceLock<Mutex<HashMap<PathBuf, Arc<LlamaModel>>>> = OnceLock::new();
-    let mut cache = M
-        .get_or_init(Mutex::default)
+/// Loaded models, and whether each runs on the GPU. They stay in memory for the life of the
+/// process (loading takes seconds).
+type Cache = HashMap<PathBuf, (Arc<LlamaModel>, bool)>;
+
+fn cache() -> Result<std::sync::MutexGuard<'static, Cache>> {
+    static M: OnceLock<Mutex<Cache>> = OnceLock::new();
+    M.get_or_init(Mutex::default)
         .lock()
-        .map_err(|_| Error("internal error: model cache lock poisoned".into()))?;
-    if let Some(m) = cache.get(file) {
-        return Ok(m.clone());
-    }
+        .map_err(|_| Error("internal error: model cache lock poisoned".into()))
+}
+
+fn load(file: &Path, gpu: bool) -> Result<Arc<LlamaModel>> {
     if !file.is_file() {
         return err("local AI is not set up yet: download the AI models first");
     }
-    // All layers on the GPU when Vulkan finds one; llama.cpp keeps them on the CPU otherwise.
-    let params = LlamaModelParams::default().with_n_gpu_layers(999);
-    let m = Arc::new(
-        LlamaModel::load_from_file(backend()?, file, &params)
-            .map_err(|e| Error(format!("could not load {}: {e}", file.display())))?,
-    );
+    // gpu: all layers on the GPU when Vulkan finds one; llama.cpp keeps them on the CPU otherwise.
+    let params = LlamaModelParams::default().with_n_gpu_layers(if gpu { 999 } else { 0 });
+    let m = LlamaModel::load_from_file(backend()?, file, &params)
+        .map_err(|e| Error(format!("could not load {}: {e}", file.display())))?;
+    Ok(Arc::new(m))
+}
+
+/// The cached model for `file` (GPU first) and whether it is on the GPU.
+fn model(file: &Path) -> Result<(Arc<LlamaModel>, bool)> {
+    let mut cache = cache()?;
+    if let Some(m) = cache.get(file) {
+        return Ok(m.clone());
+    }
+    let m = (load(file, true)?, true);
     cache.insert(file.to_path_buf(), m.clone());
     Ok(m)
+}
+
+/// The GPU could not start `file` (too little video memory, or a broken Vulkan driver):
+/// drop the GPU copy and use a CPU-only copy from now on.
+fn cpu_model(file: &Path) -> Result<Arc<LlamaModel>> {
+    let mut cache = cache()?;
+    cache.remove(file);
+    let m = load(file, false)?;
+    cache.insert(file.to_path_buf(), (m.clone(), false));
+    Ok(m)
+}
+
+/// A context on `gpu`'s model, or, when the GPU cannot make one, on a CPU copy held in `cpu`.
+fn context<'a>(
+    file: &Path,
+    (gpu, on_gpu): &'a (Arc<LlamaModel>, bool),
+    cpu: &'a mut Option<Arc<LlamaModel>>,
+    params: LlamaContextParams,
+) -> Result<(&'a LlamaModel, LlamaContext<'a>)> {
+    match gpu.new_context(backend()?, params.clone()) {
+        Ok(ctx) => Ok((gpu, ctx)),
+        Err(e) if !*on_gpu => Err(ai_err(e)),
+        Err(_) => {
+            let m: &'a LlamaModel = cpu.insert(cpu_model(file)?);
+            // shortcut: no sign in the UI that the slower CPU is in use; add one if users ask.
+            Ok((m, m.new_context(backend()?, params).map_err(ai_err)?))
+        }
+    }
 }
 
 fn ai_err(e: impl std::fmt::Display) -> Error {
@@ -204,14 +243,15 @@ fn ai_err(e: impl std::fmt::Display) -> Error {
 
 /// Embed each text (with nomic's task `prefix`), L2-normalised.
 pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-    let model = model(file)?;
+    let gpu = model(file)?;
+    let mut cpu = None;
     let params = LlamaContextParams::default()
         .with_n_ctx(NonZeroU32::new(EMBED_CTX))
         .with_n_batch(EMBED_CTX)
         .with_n_ubatch(EMBED_CTX)
         .with_embeddings(true)
         .with_pooling_type(LlamaPoolingType::Mean);
-    let mut ctx = model.new_context(backend()?, params).map_err(ai_err)?;
+    let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
     let vocab = model.vocab();
     let mut out = Vec::with_capacity(texts.len());
     for t in texts {
@@ -230,7 +270,10 @@ pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>
 
 /// One chat turn with the model's own chat template; returns the answer text.
 pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
-    let model = model(file)?;
+    let gpu = model(file)?;
+    let mut cpu = None;
+    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
+    let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
     let tmpl = model.chat_template(None).map_err(ai_err)?;
     let msgs = [
         LlamaChatMessage::new("system".into(), system.into()).map_err(ai_err)?,
@@ -244,8 +287,6 @@ pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
     if toks.len() + MAX_ANSWER > CHAT_CTX as usize {
         return err("the question and its context are too long for the local model");
     }
-    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
-    let mut ctx = model.new_context(backend()?, params).map_err(ai_err)?;
     let n_batch = ctx.n_batch() as usize;
 
     // prompt, in n_batch pieces; logits only for its last token
