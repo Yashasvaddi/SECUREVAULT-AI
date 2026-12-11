@@ -1,5 +1,8 @@
-# Builds the signed Android APK (64-bit ARM phones) on every app change pushed to main and
-# puts it on the "android-preview" pre-release, so a phone can download it directly.
+# Builds the signed Android APK (64-bit ARM phones).
+# - Every app change pushed to main goes to the "android-test" pre-release, which nothing
+#   links to: it is installed on a real phone and checked first.
+# - Pushing a tag android-v* (on a tested commit) ships it to "android-preview", which the
+#   landing page's Android button downloads.
 # Nothing Android is needed on a developer PC: GitHub's Ubuntu runners ship the SDK and NDK.
 # Pre-releases are not "latest", so the landing page's Windows download is unaffected.
 name: android
@@ -7,6 +10,7 @@ name: android
 on:
   push:
     branches: [main]
+    tags: ["android-v*"]
     paths-ignore: ["docs/**", "**.md"] # website and docs changes need no new APK
   workflow_dispatch:
 
@@ -89,15 +93,21 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
-      - name: Publish to the android-preview pre-release
+      - name: Publish (android-test, or android-preview for android-v* tags)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view android-preview >/dev/null 2>&1 || gh release create android-preview \
-            --prerelease --target "$GITHUB_SHA" --title "Android preview" \
-            --notes "Test builds of the Android app from the mobile branch. Not a finished release."
+          if [[ "$GITHUB_REF" == refs/tags/android-v* ]]; then
+            rel=android-preview; title="Android preview"
+            notes="Early preview of the Android app, checked on a real phone before release."
+          else
+            rel=android-test; title="Android test build"
+            notes="Untested build of the Android app from main, for checking on a phone. Use android-preview instead."
+          fi
+          gh release view "$rel" >/dev/null 2>&1 || gh release create "$rel" \
+            --prerelease --target "$GITHUB_SHA" --title "$title" --notes "$notes"
           for i in 1 2 3 4 5; do
-            gh release upload android-preview dist/*.apk --clobber && exit 0
+            gh release upload "$rel" dist/*.apk --clobber && exit 0
             echo "upload failed, retrying in $((i * 15))s"; sleep $((i * 15))
           done
           exit 1
