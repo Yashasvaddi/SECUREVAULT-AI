@@ -928,3 +928,17 @@ fn ask_with_builtin_models() {
     );
     assert_eq!(a.sources[0].name, "trip.md");
 }
+
+/// A models folder without the search model (Ollama answers only): search falls back to Ollama.
+#[test]
+fn models_folder_without_search_model_uses_ollama() {
+    let mut e = env("nosearch", None);
+    e.ep.models = Some(e.tmp.join("models")); // empty: nothing downloaded
+    let dir = e.tmp.join("d");
+    let mut v = locked(&dir, &e.ep, "g-olive").create(PASS, false).unwrap();
+    let r = v
+        .add_bytes("notes.txt", b"aaaa the ollama note", &quiet)
+        .unwrap();
+    assert!(r.note.is_none(), "{:?}", r.note);
+    assert_eq!(v.ask("what note?", "qwen3:4b").unwrap().answer, "ok");
+}

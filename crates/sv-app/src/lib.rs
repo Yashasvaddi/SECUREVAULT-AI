@@ -37,7 +37,7 @@ fn endpoints(app: &AppHandle) -> Res<Endpoints> {
         env!("SV_GOOGLE_CLIENT_ID"),
         env!("SV_GOOGLE_CLIENT_SECRET"),
     ));
-    ep.models = builtin_dir(app)?;
+    ep.models = Some(models_dir(app)?);
     Ok(ep)
 }
 
@@ -48,14 +48,6 @@ fn ai_mode(app: &AppHandle) -> Res<Option<String>> {
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
         .and_then(|v| v["mode"].as_str().map(str::to_string)))
-}
-
-/// The models folder, unless this device chose Ollama.
-fn builtin_dir(app: &AppHandle) -> Res<Option<PathBuf>> {
-    Ok(match ai_mode(app)?.as_deref() {
-        Some("ollama") => None,
-        _ => Some(models_dir(app)?),
-    })
 }
 
 /// Large and re-downloadable, so local (not roaming) app data.
@@ -435,7 +427,7 @@ struct BuiltinModel {
 }
 
 #[tauri::command(async)]
-fn set_ai_mode(app: AppHandle, st: State<AppState>, mode: String) -> Res<()> {
+fn set_ai_mode(app: AppHandle, mode: String) -> Res<()> {
     if mode != "builtin" && mode != "ollama" {
         return Err("unknown AI mode".into());
     }
@@ -443,10 +435,6 @@ fn set_ai_mode(app: AppHandle, st: State<AppState>, mode: String) -> Res<()> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("ai.json"), json!({ "mode": mode }).to_string())
         .map_err(|e| e.to_string())?;
-    let models = builtin_dir(&app)?;
-    if let Some(v) = st.vault.lock().map_err(lock_err)?.as_mut() {
-        v.set_models(models);
-    }
     Ok(())
 }
 
@@ -484,9 +472,14 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
 #[tauri::command(async)]
 fn ai_download(app: AppHandle, model: Option<String>) -> Res<()> {
     let dir = models_dir(&app)?;
-    let chat = local_ai::chat_model(model.as_deref().unwrap_or_default())
-        .ok_or("unknown built-in model")?;
-    let files = [local_ai::EMBED, chat];
+    // "search": only the search model, for answers from Ollama.
+    let mut files = vec![local_ai::EMBED];
+    if model.as_deref() != Some("search") {
+        files.push(
+            local_ai::chat_model(model.as_deref().unwrap_or_default())
+                .ok_or("unknown built-in model")?,
+        );
+    }
     for (i, m) in files.iter().enumerate() {
         let p = progress(&app, "setup", m.label, i, files.len());
         p("downloading", Some(0));
@@ -498,6 +491,22 @@ fn ai_download(app: AppHandle, model: Option<String>) -> Res<()> {
             }
         })
         .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Load the downloaded built-in models (search, and `model` when it is a built-in one) ahead
+/// of the first question.
+#[tauri::command(async)]
+fn ai_warm(app: AppHandle, model: String) -> Res<()> {
+    let dir = models_dir(&app)?;
+    for (m, embedding) in [
+        (Some(local_ai::EMBED), true),
+        (local_ai::chat_model(&model), false),
+    ] {
+        if let Some(m) = m.filter(|m| local_ai::ready(&dir, m)) {
+            local_ai::warm(&local_ai::path(&dir, &m), embedding).map_err(|e| e.to_string())?;
+        }
     }
     Ok(())
 }
@@ -552,7 +561,8 @@ pub fn run() {
             models,
             ai_status,
             set_ai_mode,
-            ai_download
+            ai_download,
+            ai_warm
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

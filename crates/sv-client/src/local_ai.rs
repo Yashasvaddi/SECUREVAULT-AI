@@ -368,6 +368,23 @@ pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
     Ok(strip_think(&String::from_utf8_lossy(&bytes)).to_string())
 }
 
+/// Load `file` and run one small decode, so the first real question does not wait for the
+/// model to be read from disk and for the GPU to set up (the slow part of a first answer).
+pub fn warm(file: &Path, embedding: bool) -> Result<()> {
+    if embedding {
+        return embed(file, "search_query: ", &["warm up".to_string()]).map(|_| ());
+    }
+    let gpu = model(file)?;
+    let mut cpu = None;
+    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
+    let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
+    let toks = model.vocab().tokenize(b"Hello", false, true);
+    let mut batch = LlamaBatch::new(toks.len().max(1), 1);
+    batch.add_sequence(&toks, 0, false).map_err(ai_err)?;
+    ctx.decode(&mut batch).map_err(ai_err)?;
+    Ok(())
+}
+
 fn no_think(user: &str) -> String {
     if cfg!(target_os = "android") {
         format!("{user}\n/no_think")

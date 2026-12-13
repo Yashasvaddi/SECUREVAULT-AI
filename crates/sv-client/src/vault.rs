@@ -630,11 +630,6 @@ impl Vault {
         &self.docs
     }
 
-    /// Switch between the built-in models (`Some(models folder)`) and Ollama (`None`).
-    pub fn set_models(&mut self, dir: Option<PathBuf>) {
-        self.s.ep.models = dir;
-    }
-
     pub fn remembered(&self) -> bool {
         remember_load(&self.account_id).is_some()
     }
@@ -1147,16 +1142,22 @@ impl Vault {
         self.ollama.models()
     }
 
-    /// Built-in nomic model when the app has a models folder, else Ollama's.
+    /// The app's own search model once it is downloaded, whichever engine answers; else
+    /// Ollama's. Both are nomic-embed-text v1.5, so their vectors are comparable.
+    fn builtin_embed(&self) -> Option<PathBuf> {
+        let dir = self.s.ep.models.as_deref()?;
+        local_ai::ready(dir, &local_ai::EMBED).then(|| local_ai::path(dir, &local_ai::EMBED))
+    }
+
     fn embed(&self, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
-        match &self.s.ep.models {
-            Some(dir) => local_ai::embed(&local_ai::path(dir, &local_ai::EMBED), prefix, texts),
+        match self.builtin_embed() {
+            Some(file) => local_ai::embed(&file, prefix, texts),
             None => self.ollama.embed(prefix, texts),
         }
     }
 
     fn embed_model(&self) -> &'static str {
-        if self.s.ep.models.is_some() {
+        if self.builtin_embed().is_some() {
             local_ai::EMBED_MODEL
         } else {
             rag::EMBED_MODEL
