@@ -20,9 +20,9 @@
 //! is overwritten. A delete marker is appended first, so an interrupted rewrite still hides
 //! the document and the next sync finishes the clean-up.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64ct::{Base64, Encoding};
@@ -271,7 +271,8 @@ pub struct Session {
     drive: Drive,
     email: String,
     refresh_token: Zeroizing<String>,
-    token: RefCell<Option<(String, Instant)>>,
+    /// Shared by clones of the session, and safe to use from several threads at once.
+    token: Arc<Mutex<Option<(String, Instant)>>>,
     folder: Option<String>,
     /// `vault.sv` and its contents, if this Google account has a vault.
     bundle: Option<(DriveFile, Bundle)>,
@@ -316,6 +317,28 @@ pub struct Vault {
     ollama: Ollama,
     /// Problems found while loading (undecryptable or missing documents, index damage).
     pub warnings: Vec<String>,
+}
+
+/// A document uploaded to Drive whose index record is not saved yet: pass it to
+/// `Vault::commit_add`, or to `Vault::discard_add` to delete it.
+pub struct PendingAdd {
+    id: Uuid,
+    file: DriveFile,
+    rec: Vec<u8>,
+    note: Option<String>,
+}
+
+/// A file picked for upload: its name and bytes (size-checked before it is read).
+pub fn read_upload(path: &Path) -> Result<(String, Zeroizing<Vec<u8>>)> {
+    if std::fs::metadata(path)?.len() > STREAM_MAX_PLAINTEXT {
+        return err("file is larger than 100 MiB");
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("document")
+        .to_string();
+    Ok((name, Zeroizing::new(std::fs::read(path)?)))
 }
 
 fn b64(b: &[u8]) -> String {
@@ -382,16 +405,20 @@ impl Session {
         if self.offline {
             return err(OFFLINE);
         }
-        if let Some((t, until)) = &*self.token.borrow()
+        let mut cached = self
+            .token
+            .lock()
+            .map_err(|_| Error("token lock poisoned".into()))?;
+        if let Some((t, until)) = &*cached
             && Instant::now() < *until
         {
             return Ok(t.clone());
         }
         let (t, secs) = google::refresh(&self.ep.google, &self.refresh_token)?;
-        self.token.replace(Some((
+        *cached = Some((
             t.clone(),
             Instant::now() + Duration::from_secs(secs.saturating_sub(60)),
-        )));
+        ));
         Ok(t)
     }
 
@@ -560,10 +587,10 @@ impl Vault {
             drive,
             email: g.email,
             refresh_token: Zeroizing::new(g.refresh_token),
-            token: RefCell::new(Some((
+            token: Arc::new(Mutex::new(Some((
                 tok,
                 Instant::now() + Duration::from_secs(g.expires_in.saturating_sub(60)),
-            ))),
+            )))),
             folder,
             bundle,
             offline: false,
@@ -598,7 +625,7 @@ impl Vault {
             drive: Drive::new(&ep.drive)?,
             email: copy.email,
             refresh_token: Zeroizing::new(String::new()),
-            token: RefCell::new(None),
+            token: Arc::default(),
             folder: Some(String::new()),
             bundle: Some((DriveFile::default(), copy.bundle)),
             offline: true,
@@ -940,20 +967,18 @@ impl Vault {
 
     /// Read, extract, chunk, embed, encrypt and upload a file.
     pub fn add_file(&mut self, path: &Path, progress: Progress) -> Result<AddResult> {
-        let size = std::fs::metadata(path)?.len();
-        if size > STREAM_MAX_PLAINTEXT {
-            return err("file is larger than 100 MiB");
-        }
-        let name = path
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("document")
-            .to_string();
-        let data = Zeroizing::new(std::fs::read(path)?);
+        let (name, data) = read_upload(path)?;
         self.add_bytes(&name, &data, progress)
     }
 
     pub fn add_bytes(&mut self, name: &str, data: &[u8], progress: Progress) -> Result<AddResult> {
+        let p = self.upload(name, data, progress)?;
+        self.commit_add(p, progress)
+    }
+
+    /// The slow part of adding a document: extract, embed, encrypt and upload it. Needs only
+    /// `&self`, so other work can use the vault meanwhile; `commit_add` then lists it.
+    pub fn upload(&self, name: &str, data: &[u8], progress: Progress) -> Result<PendingAdd> {
         if data.len() as u64 > STREAM_MAX_PLAINTEXT {
             return err("file is larger than 100 MiB");
         }
@@ -1011,29 +1036,48 @@ impl Vault {
         })?);
         let rec = self.seal_record(id, OP_ADD, &blob)?;
 
-        // 3. upload the document, then append its record to the index
+        // 3. upload the document; its record goes into the index in `commit_add`
         let tok = self.s.tok()?;
-        let folder = self.folder.clone();
-        let f = self.s.drive.create(
+        let file = self.s.drive.create(
             &tok,
-            &folder,
+            &self.folder,
             &format!("{id}{DOC_SUFFIX}"),
             &doc_env,
             &|p| progress("uploading", Some(p)),
         )?;
+        Ok(PendingAdd {
+            id,
+            file,
+            rec,
+            note,
+        })
+    }
+
+    /// Append an uploaded document's record to the index, which lists it on every device.
+    pub fn commit_add(&mut self, p: PendingAdd, progress: Progress) -> Result<AddResult> {
         progress("indexing", None);
-        if let Err(e) = self.append(&rec) {
-            let _ = self.s.drive.delete(&tok, &f.id); // no index record: do not leave an orphan
+        if let Err(e) = self.append(&p.rec) {
+            self.discard_add(p); // no index record: do not leave an orphan
             return Err(Error(format!("upload failed while saving the index: {e}")));
         }
         self.refresh()?;
         let info = self
             .docs
             .iter()
-            .find(|d| d.doc_id == id.to_string())
+            .find(|d| d.doc_id == p.id.to_string())
             .cloned()
             .ok_or_else(|| Error("uploaded document is missing from the list".into()))?;
-        Ok(AddResult { doc: info, note })
+        Ok(AddResult {
+            doc: info,
+            note: p.note,
+        })
+    }
+
+    /// Delete an uploaded document that will not be committed (cancelled, or failed).
+    pub fn discard_add(&self, p: PendingAdd) {
+        if let Ok(tok) = self.s.tok() {
+            let _ = self.s.drive.delete(&tok, &p.file.id);
+        }
     }
 
     /// Download and decrypt a document: (name, mime, plaintext).

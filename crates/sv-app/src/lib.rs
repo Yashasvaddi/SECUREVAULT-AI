@@ -5,8 +5,9 @@
 #![cfg_attr(mobile, allow(unsafe_code))]
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 use base64ct::{Base64, Encoding};
 use serde::Serialize;
@@ -26,9 +27,35 @@ const VIEW_MAX: usize = 512 * 1024;
 /// Signed out; signed in with Google but locked; or open.
 #[derive(Default)]
 struct AppState {
-    vault: Mutex<Option<Vault>>,
+    /// Read-locked by work that only reads the vault (view, save, ask, the upload itself),
+    /// so those run side by side; write-locked only for short changes to the index.
+    vault: RwLock<Option<Vault>>,
     locked: Mutex<Option<Session>>,
+    /// Tasks the user cancelled with ✕ (task ids come from the UI).
+    cancelled: Mutex<HashSet<u64>>,
 }
+
+/// A running task: tells whether the user cancelled it, and forgets the id when done.
+struct Task<'a> {
+    st: &'a AppState,
+    id: u64,
+}
+
+impl Task<'_> {
+    fn cancelled(&self) -> bool {
+        self.st.cancelled.lock().is_ok_and(|c| c.contains(&self.id))
+    }
+}
+
+impl Drop for Task<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.st.cancelled.lock() {
+            c.remove(&self.id);
+        }
+    }
+}
+
+const CANCELLED: &str = "cancelled";
 
 type Res<T> = Result<T, String>;
 
@@ -67,18 +94,22 @@ fn lock_err<T>(_: T) -> String {
     "internal error: state lock poisoned".to_string()
 }
 
-fn with_vault<T>(
-    st: &State<AppState>,
-    f: impl FnOnce(&mut Vault) -> sv_client::Result<T>,
-) -> Res<T> {
-    let mut g = st.vault.lock().map_err(lock_err)?;
+fn with_vault<T>(st: &AppState, f: impl FnOnce(&mut Vault) -> sv_client::Result<T>) -> Res<T> {
+    let mut g = st.vault.write().map_err(lock_err)?;
     let v = g.as_mut().ok_or("your vault is locked")?;
+    f(v).map_err(|e| e.to_string())
+}
+
+/// Like `with_vault`, for work that only reads: it runs alongside other readers.
+fn read_vault<T>(st: &AppState, f: impl FnOnce(&Vault) -> sv_client::Result<T>) -> Res<T> {
+    let g = st.vault.read().map_err(lock_err)?;
+    let v = g.as_ref().ok_or("your vault is locked")?;
     f(v).map_err(|e| e.to_string())
 }
 
 fn open_vault(st: &State<AppState>, v: Vault) -> Res<()> {
     *st.locked.lock().map_err(lock_err)? = None;
-    if let Some(old) = st.vault.lock().map_err(lock_err)?.replace(v) {
+    if let Some(old) = st.vault.write().map_err(lock_err)?.replace(v) {
         old.logout();
     }
     Ok(())
@@ -92,10 +123,11 @@ fn opener(app: &AppHandle) -> impl Fn(&str) -> sv_client::Result<()> + '_ {
     }
 }
 
-/// Progress for the UI: emits `progress` events `{op, file, index, total, stage, pct}`,
+/// Progress for the UI: emits `progress` events `{task, op, file, index, total, stage, pct}`,
 /// skipping repeats so a large download does not flood the window.
 fn progress<'a>(
     app: &'a AppHandle,
+    task: u64,
     op: &'a str,
     file: &'a str,
     index: usize,
@@ -106,7 +138,7 @@ fn progress<'a>(
         if last.replace((stage, pct)) != (stage, pct) {
             let _ = app.emit(
                 "progress",
-                json!({"op": op, "file": file, "index": index, "total": total, "stage": stage, "pct": pct}),
+                json!({"task": task, "op": op, "file": file, "index": index, "total": total, "stage": stage, "pct": pct}),
             );
         }
     }
@@ -143,7 +175,7 @@ fn status(app: AppHandle, st: State<AppState>) -> Res<Status> {
     let dir = data_dir(&app)?;
     let last_email = Device::load(&dir).last_email;
     let offline_email = Vault::offline_available(&dir);
-    let v = st.vault.lock().map_err(lock_err)?;
+    let v = st.vault.read().map_err(lock_err)?;
     let l = st.locked.lock().map_err(lock_err)?;
     Ok(match (v.as_ref(), l.as_ref()) {
         (Some(v), _) => Status {
@@ -227,7 +259,7 @@ fn unlock(st: State<AppState>, password: String, remember: bool, create: bool) -
 #[tauri::command(async)]
 fn logout(st: State<AppState>) -> Res<()> {
     *st.locked.lock().map_err(lock_err)? = None;
-    if let Some(v) = st.vault.lock().map_err(lock_err)?.take() {
+    if let Some(v) = st.vault.write().map_err(lock_err)?.take() {
         v.logout();
     }
     Ok(())
@@ -235,7 +267,7 @@ fn logout(st: State<AppState>) -> Res<()> {
 
 #[tauri::command(async)]
 fn get_profile(st: State<AppState>) -> Res<Profile> {
-    with_vault(&st, |v| v.profile())
+    read_vault(&st, |v| v.profile())
 }
 
 #[tauri::command(async)]
@@ -250,12 +282,12 @@ fn save_profile(st: State<AppState>, display_name: String, email: String) -> Res
 
 #[tauri::command(async)]
 fn set_remember(st: State<AppState>, on: bool) -> Res<()> {
-    with_vault(&st, |v| v.set_remembered(on))
+    read_vault(&st, |v| v.set_remembered(on))
 }
 
 #[tauri::command(async)]
 fn list(st: State<AppState>) -> Res<Vec<DocInfo>> {
-    with_vault(&st, |v| Ok(v.docs().to_vec()))
+    read_vault(&st, |v| Ok(v.docs().to_vec()))
 }
 
 #[tauri::command(async)]
@@ -273,8 +305,13 @@ struct AddOutcome {
     message: Option<String>,
 }
 
+/// Encrypt and upload the picked files, one by one. The upload itself runs under a read
+/// lock, so viewing, saving and asking keep working meanwhile; only the short index update
+/// takes the vault for itself. ✕ (`cancel`) stops before the next file, and deletes a file
+/// that is uploaded but not listed yet.
 #[tauri::command(async)]
-fn add_files(app: AppHandle, st: State<AppState>) -> Res<Vec<AddOutcome>> {
+fn add_files(app: AppHandle, st: State<AppState>, task: u64) -> Res<Vec<AddOutcome>> {
+    let task = Task { st: &st, id: task };
     let dialog = app.dialog().file().set_title("Add documents to the vault");
     // Android's picker filters by MIME type and has no "All files": show everything there.
     #[cfg(desktop)]
@@ -288,80 +325,94 @@ fn add_files(app: AppHandle, st: State<AppState>) -> Res<Vec<AddOutcome>> {
         return Ok(Vec::new());
     };
     let total = picked.len();
-    with_vault(&st, |v| {
-        Ok(picked
-            .into_iter()
-            .enumerate()
-            .map(|(i, fp)| {
-                let link = fp.to_string();
-                let added = match fp.clone().into_path() {
-                    // Desktop: a real path (size-checked before it is read).
-                    Ok(path) => {
-                        let name = path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        let added =
-                            v.add_file(&path, &progress(&app, "upload", &name, i + 1, total));
-                        (name, added)
-                    }
-                    // Android: a content:// URI, readable only through the fs plugin.
-                    Err(_) => match app.fs().read(fp) {
-                        Ok(data) => {
-                            let data = Zeroizing::new(data);
-                            let name = sv_client::extract::upload_name(&link, &data);
-                            let added = v.add_bytes(
-                                &name,
-                                &data,
-                                &progress(&app, "upload", &name, i + 1, total),
-                            );
-                            (name, added)
-                        }
-                        Err(e) => (
-                            sv_client::extract::upload_name(&link, b""),
-                            Err(sv_client::Error(format!("could not read the file: {e}"))),
-                        ),
-                    },
-                };
-                match added {
-                    (name, Ok(r)) => AddOutcome {
-                        name,
-                        ok: true,
-                        message: r.note,
-                    },
-                    (name, Err(e)) => AddOutcome {
-                        name,
-                        ok: false,
-                        message: Some(e.to_string()),
-                    },
+    let mut out = Vec::new();
+    for (i, fp) in picked.into_iter().enumerate() {
+        if task.cancelled() {
+            break;
+        }
+        let link = fp.to_string();
+        let file = match fp.clone().into_path() {
+            // Desktop: a real path (size-checked before it is read).
+            Ok(path) => sv_client::vault::read_upload(&path).map_err(|e| {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+                (name.unwrap_or_default(), e.to_string())
+            }),
+            // Android: a content:// URI, readable only through the fs plugin.
+            Err(_) => match app.fs().read(fp) {
+                Ok(data) => {
+                    let data = Zeroizing::new(data);
+                    Ok((sv_client::extract::upload_name(&link, &data), data))
                 }
-            })
-            .collect())
-    })
+                Err(e) => Err((
+                    sv_client::extract::upload_name(&link, b""),
+                    format!("could not read the file: {e}"),
+                )),
+            },
+        };
+        let (name, added) = match file {
+            Err((name, e)) => (name, Err(e)),
+            Ok((name, data)) => {
+                let p = progress(&app, task.id, "upload", &name, i + 1, total);
+                let added = read_vault(&st, |v| v.upload(&name, &data, &p)).and_then(|pending| {
+                    if task.cancelled() {
+                        read_vault(&st, |v| {
+                            v.discard_add(pending);
+                            Ok(())
+                        })?;
+                        return Err(CANCELLED.to_string());
+                    }
+                    // shortcut: if the vault is locked meanwhile, the uploaded file stays in
+                    // Drive unlisted (harmless, encrypted); clean such files up if it matters.
+                    with_vault(&st, |v| v.commit_add(pending, &p))
+                });
+                drop(p);
+                (name, added)
+            }
+        };
+        out.push(match added {
+            Ok(r) => AddOutcome {
+                name,
+                ok: true,
+                message: r.note,
+            },
+            Err(e) => AddOutcome {
+                name,
+                ok: false,
+                message: Some(e),
+            },
+        });
+    }
+    Ok(out)
 }
 
 /// Decrypt for viewing: PDFs as base64 (shown by the built-in PDF viewer), others as text.
 #[tauri::command(async)]
-fn view(app: AppHandle, st: State<AppState>, doc_id: String) -> Res<Value> {
-    with_vault(&st, |v| {
-        let (name, mime, pt) = v.read(&doc_id, &progress(&app, "read", "", 1, 1))?;
-        if mime == "application/pdf" {
-            return Ok(json!({"name": name, "pdf_b64": Base64::encode_string(&pt)}));
-        }
-        let text = sv_client::extract::text(&name, &pt)?
-            .ok_or_else(|| sv_client::Error("no preview for this file type: use Save".into()))?;
-        let text = match text.char_indices().nth(VIEW_MAX) {
-            Some((i, _)) => format!("{}\n\n[preview truncated]", &text[..i]),
-            None => text,
-        };
-        Ok(json!({"name": name, "text": text}))
-    })
+fn view(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<Value> {
+    let task = Task { st: &st, id: task };
+    let (name, mime, pt) = read_vault(&st, |v| {
+        v.read(&doc_id, &progress(&app, task.id, "read", "", 1, 1))
+    })?;
+    if task.cancelled() {
+        return Err(CANCELLED.into());
+    }
+    if mime == "application/pdf" {
+        return Ok(json!({"name": name, "pdf_b64": Base64::encode_string(&pt)}));
+    }
+    let text = sv_client::extract::text(&name, &pt)
+        .map_err(|e| e.to_string())?
+        .ok_or("no preview for this file type: use Save")?;
+    let text = match text.char_indices().nth(VIEW_MAX) {
+        Some((i, _)) => format!("{}\n\n[preview truncated]", &text[..i]),
+        None => text,
+    };
+    Ok(json!({"name": name, "text": text}))
 }
 
 /// Decrypt and write to a location the user picks. Returns false if cancelled.
 #[tauri::command(async)]
-fn save_as(app: AppHandle, st: State<AppState>, doc_id: String) -> Res<bool> {
-    let name = with_vault(&st, |v| {
+fn save_as(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<bool> {
+    let task = Task { st: &st, id: task };
+    let name = read_vault(&st, |v| {
         Ok(v.docs()
             .iter()
             .find(|d| d.doc_id == doc_id)
@@ -377,11 +428,21 @@ fn save_as(app: AppHandle, st: State<AppState>, doc_id: String) -> Res<bool> {
         return Ok(false);
     };
     let dest = dest.into_path().map_err(|e| e.to_string())?;
-    with_vault(&st, |v| {
-        let (_, _, pt) = v.read(&doc_id, &progress(&app, "read", &name, 1, 1))?;
-        std::fs::write(&dest, &*pt)?;
-        Ok(true)
-    })
+    let (_, _, pt) = read_vault(&st, |v| {
+        v.read(&doc_id, &progress(&app, task.id, "read", &name, 1, 1))
+    })?;
+    if task.cancelled() {
+        return Ok(false); // nothing decrypted is written
+    }
+    std::fs::write(&dest, &*pt).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// ✕ on a task: it stops at its next safe point (see `add_files`, `view`, `save_as`).
+#[tauri::command]
+fn cancel(st: State<AppState>, task: u64) -> Res<()> {
+    st.cancelled.lock().map_err(lock_err)?.insert(task);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -391,7 +452,7 @@ fn delete(st: State<AppState>, doc_id: String) -> Res<()> {
 
 #[tauri::command(async)]
 fn ask(st: State<AppState>, question: String, model: String) -> Res<Answer> {
-    with_vault(&st, |v| v.ask(&question, &model))
+    read_vault(&st, |v| v.ask(&question, &model))
 }
 
 #[tauri::command(async)]
@@ -470,7 +531,7 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
 /// Download (or resume) the embedding model and a built-in chat model (`model`, default the
 /// main one), emitting "progress" events with op "setup".
 #[tauri::command(async)]
-fn ai_download(app: AppHandle, model: Option<String>) -> Res<()> {
+fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
     let dir = models_dir(&app)?;
     // "search": only the search model, for answers from Ollama.
     let mut files = vec![local_ai::EMBED];
@@ -481,7 +542,7 @@ fn ai_download(app: AppHandle, model: Option<String>) -> Res<()> {
         );
     }
     for (i, m) in files.iter().enumerate() {
-        let p = progress(&app, "setup", m.label, i, files.len());
+        let p = progress(&app, task, "setup", m.label, i, files.len());
         p("downloading", Some(0));
         local_ai::download(&dir, m, &|done, total| {
             if done >= total {
@@ -554,6 +615,7 @@ pub fn run() {
             list,
             refresh,
             add_files,
+            cancel,
             view,
             save_as,
             delete,

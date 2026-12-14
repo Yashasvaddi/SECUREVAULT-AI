@@ -942,3 +942,41 @@ fn models_folder_without_search_model_uses_ollama() {
     assert!(r.note.is_none(), "{:?}", r.note);
     assert_eq!(v.ask("what note?", "qwen3:4b").unwrap().answer, "ok");
 }
+
+#[test]
+fn upload_runs_beside_reads_then_commits_or_discards() {
+    let e = env("pending", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-dan")
+        .create(PASS, false)
+        .unwrap();
+    let first = v
+        .add_bytes("a.txt", b"first note", &quiet)
+        .unwrap()
+        .doc
+        .doc_id;
+    let drive_files = || e.google.state.lock().unwrap().files.len();
+    let before = drive_files();
+
+    // Uploading needs only `&Vault`: a read of another document runs at the same time.
+    let lock = std::sync::RwLock::new(v);
+    let pending = std::thread::scope(|s| {
+        let up = s.spawn(|| lock.read().unwrap().upload("b.txt", b"second note", &quiet));
+        let (_, _, pt) = lock.read().unwrap().read(&first, &quiet).unwrap();
+        assert_eq!(&*pt, b"first note");
+        up.join().unwrap().unwrap()
+    });
+    let mut v = lock.into_inner().unwrap();
+    assert_eq!(v.docs().len(), 1, "uploaded but not listed until committed");
+    assert_eq!(drive_files(), before + 1);
+
+    // Cancelled: the uploaded file is deleted and nothing is listed.
+    v.discard_add(pending);
+    assert_eq!(drive_files(), before);
+    assert_eq!(v.docs().len(), 1);
+
+    // Committed: listed and readable.
+    let p = v.upload("c.txt", b"third note", &quiet).unwrap();
+    let id = v.commit_add(p, &quiet).unwrap().doc.doc_id;
+    assert_eq!(v.docs().len(), 2);
+    assert_eq!(&*v.read(&id, &quiet).unwrap().2, b"third note");
+}

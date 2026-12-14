@@ -67,8 +67,10 @@ function fmtSize(n) {
   return (n / 1048576).toFixed(1) + " MB";
 }
 
-// ---------------------------------------------------------------- progress overlay
-// Rust emits `progress` events {op, file, index, total, stage, pct} while it works.
+// ---------------------------------------------------------------- tasks
+// Every upload, view, save and model download is a task with its own card (bottom right)
+// and a ✕, and tasks run side by side. Rust emits `progress` events
+// {task, op, file, index, total, stage, pct} while it works.
 const STAGES = {
   upload: [["extracting", "Reading the file"], ["chunking", "Chunking the text"], ["embedding", "Embedding with the local AI"],
     ["encrypting", "Encrypting on this device"], ["uploading", "Uploading to Google Drive"], ["indexing", "Saving the encrypted index"]],
@@ -76,41 +78,54 @@ const STAGES = {
   setup: [["downloading", "Downloading"], ["verifying", "Checking the file"]],
 };
 const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI" };
-let readName = "";
-let busy = false; // events that arrive after a command finished must not reopen the overlay
+const tasks = new Map();
+let taskSeq = Date.now(); // ids stay unique across reloads of the page
 
-function showProgress(op) {
-  const d = $("progress");
-  if (d.open) return;
-  $("prog-title").textContent = TITLES[op] || "Working…";
-  $("prog-file").textContent = op === "read" ? readName : "";
-  renderSteps(op, null, null);
-  d.showModal();
+// A task's card appears at once (`show`) or with its first progress event, so a file
+// picker that is still open shows no card.
+function startTask(op, file = "", show = false) {
+  const card = $("task-tpl").content.firstElementChild.cloneNode(true);
+  const t = { id: ++taskSeq, op, card, cancelled: false };
+  card.querySelector(".t-title").textContent = TITLES[op];
+  card.querySelector(".t-file").textContent = file;
+  const x = card.querySelector(".t-x");
+  // A model download is only hidden: it keeps going, and resumes if the app is closed.
+  const label = op === "setup" ? "Hide (the download continues)" : "Cancel";
+  x.title = label; x.setAttribute("aria-label", label);
+  x.onclick = () => {
+    if (op === "setup") { card.hidden = true; return; }
+    t.cancelled = true; x.disabled = true;
+    card.querySelector(".t-title").textContent = "Cancelling…";
+    invoke("cancel", { task: t.id }).catch(() => {});
+    if (op === "read") endTask(t); // nothing is waited for: the decrypted result is dropped
+  };
+  tasks.set(t.id, t);
+  stepTask(t, null, null);
+  if (show) $("tasks").append(card);
+  return t;
 }
-function hideProgress() { busy = false; if ($("progress").open) $("progress").close(); }
-function renderSteps(op, stage, pct) {
-  const list = STAGES[op] || [];
+function endTask(t) { tasks.delete(t.id); t.card.remove(); }
+function stepTask(t, stage, pct) {
+  const list = STAGES[t.op] || [];
   const k = list.findIndex(([s]) => s === stage);
-  $("prog-steps").replaceChildren(...list.map(([s, label], i) => {
-    const li = el("li", i < k ? "done" : i === k ? "active" : "", label + (i === k && pct != null ? ` · ${pct}%` : ""));
-    if (i === k) li.setAttribute("aria-current", "step");
-    return li;
-  }));
+  t.card.querySelector(".t-step").textContent = k < 0 ? "Starting…"
+    : `Step ${k + 1} of ${list.length}: ${list[k][1]}${pct != null ? ` · ${pct}%` : ""}`;
   // Upload: open lock that snaps shut at "encrypting". Read: shut lock that opens at "decrypting".
   const at = (name) => k >= list.findIndex(([s]) => s === name);
-  $("lockload").classList.toggle("open", op === "upload" ? !at("encrypting") : op === "read" ? at("decrypting") : false);
-  const bar = $("prog-bar");
+  t.card.querySelector(".lockload").classList.toggle("open", t.op === "upload" ? !at("encrypting") : t.op === "read" ? at("decrypting") : false);
+  const bar = t.card.querySelector(".pbar");
   bar.classList.toggle("known", pct != null);
   bar.firstElementChild.style.width = pct != null ? pct + "%" : "";
 }
 window.__TAURI__.event.listen("progress", ({ payload: p }) => {
-  if (!busy) return;
-  showProgress(p.op);
-  if (p.op === "upload") $("prog-file").textContent = p.total > 1 ? `File ${p.index} of ${p.total}: ${p.file}` : p.file;
-  if (p.op === "setup") $("prog-file").textContent = `Model ${p.index + 1} of ${p.total}: ${p.file}`;
-  renderSteps(p.op, p.stage, p.pct);
+  const t = tasks.get(p.task);
+  if (!t || t.cancelled) return;
+  if (!t.card.isConnected) $("tasks").append(t.card);
+  const file = t.card.querySelector(".t-file");
+  if (p.op === "upload") file.textContent = p.total > 1 ? `File ${p.index} of ${p.total}: ${p.file}` : p.file;
+  if (p.op === "setup") file.textContent = `Model ${p.index + 1} of ${p.total}: ${p.file}`;
+  stepTask(t, p.stage, p.pct);
 });
-$("progress").addEventListener("cancel", (e) => e.preventDefault()); // work cannot be interrupted
 
 // ---------------------------------------------------------------- landing
 // Step 1: Continue with Google. Step 2: vault password (unlock, or create a new vault).
@@ -164,8 +179,8 @@ for (let i = 0; i < 60; i++) {
 function setTicks(n) { ticks.forEach((t, i) => t.classList.toggle("on", i < n)); }
 $("password").addEventListener("input", (e) => setTicks(Math.round(Math.min(e.target.value.length, 16) / 16 * 60)));
 
-// Progress loader ticks.
-for (let i = 0; i < 24; i++) svg("line", { x1: 60, y1: 9, x2: 60, y2: i % 6 ? 13 : 16, transform: `rotate(${i * 15} 60 60)` }, $("ll-ticks"));
+// Task card loader ticks.
+for (let i = 0; i < 24; i++) svg("line", { x1: 60, y1: 9, x2: 60, y2: i % 6 ? 13 : 16, transform: `rotate(${i * 15} 60 60)` }, $("task-tpl").content.querySelector(".ll-dial"));
 // Vault door: 12 bolts and a six-arm wheel.
 for (let i = 0; i < 12; i++) {
   const g = svg("g", { transform: `rotate(${i * 30} 200 200)` }, $("bolts"));
@@ -364,8 +379,8 @@ $("model").addEventListener("change", warm);
 const modelName = (m) => m.label + (m.id === "builtin-fast" ? " · fast" : phone ? " · better answers" : "");
 async function downloadModel(m, btn) {
   await run(btn, "Downloading…", async () => {
-    busy = true;
-    try { await invoke("ai_download", { model: m.id }); } finally { hideProgress(); }
+    const t = startTask("setup");
+    try { await invoke("ai_download", { model: m.id, task: t.id }); } finally { endTask(t); }
     say(`${m.label} is ready.`, true);
     await loadModels();
   });
@@ -384,12 +399,14 @@ function renderPhoneModels(ai) {
 
 // ---------------------------------------------------------------- upload
 async function addFiles(btn) {
-  await run(btn, "Working…", async () => {
+  // The button stays usable: another batch can be added while this one uploads.
+  await run(null, "", async () => {
     let results;
-    busy = true;
-    try { results = await invoke("add_files"); } finally { hideProgress(); }
-    if (!results.length) return;
+    const t = startTask("upload");
+    try { results = await invoke("add_files", { task: t.id }); } finally { endTask(t); }
+    if (!results.length && !t.cancelled) return;
     const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.name}${r.message ? ": " + r.message : ": encrypted, embedded and uploaded"}`);
+    if (t.cancelled) lines.push("Upload cancelled: the remaining files were not added.");
     say(lines.join("\n"), results.every((r) => r.ok && !r.message));
     renderFiles(await invoke("list"));
   });
@@ -457,11 +474,10 @@ function renderFiles(list) {
     const acts = el("div", "row");
     if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
     acts.append(button("Save", "", (b) => run(b, "…", async () => {
-      readName = d.name;
       let saved;
-      busy = true;
-      try { saved = await invoke("save_as", { docId: d.doc_id }); } finally { hideProgress(); }
-      if (saved) say(`Saved ${d.name} (decrypted).`, true);
+      const t = startTask("read", d.name); // shown once the save dialog is answered
+      try { saved = await invoke("save_as", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
+      if (saved && !t.cancelled) say(`Saved ${d.name} (decrypted).`, true);
     })));
     acts.append(button("Delete", "danger", (b) => {
       if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
@@ -474,12 +490,10 @@ function renderFiles(list) {
 
 let pdfUrl = null;
 async function openDoc(docId, btn) {
-  readName = (docs.find((d) => d.doc_id === docId) || {}).name || "";
-  busy = true;
-  showProgress("read");
-  const r = await run(btn, "Decrypting…", () => invoke("view", { docId }));
-  hideProgress();
-  if (!r) return;
+  const t = startTask("read", (docs.find((d) => d.doc_id === docId) || {}).name || "", true);
+  const r = await run(btn, "Decrypting…", () => invoke("view", { docId, task: t.id }), (e) => t.cancelled || say(e));
+  endTask(t);
+  if (!r || t.cancelled) return;
   $("viewer-title").textContent = r.name;
   const txt = $("viewer-text"), pdf = $("viewer-pdf");
   if (r.pdf_b64) {

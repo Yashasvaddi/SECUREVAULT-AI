@@ -250,25 +250,28 @@
   </form>
 </dialog>
 
-<!-- Progress -->
-<dialog id="progress" class="glass-dialog small" aria-labelledby="prog-title">
-  <div class="prog pad" aria-live="polite">
-    <div class="lockload" id="lockload" aria-hidden="true">
+<!-- Running tasks: each upload, view, save or model download, with ✕ to cancel it -->
+<div class="tasks" id="tasks" aria-live="polite"></div>
+<template id="task-tpl">
+  <div class="task glass">
+    <div class="lockload" aria-hidden="true">
       <svg viewBox="0 0 120 120">
         <circle class="ll-track" cx="60" cy="60" r="55"/>
-        <g class="ll-dial" id="ll-ticks"></g>
+        <g class="ll-dial"></g>
         <circle class="ll-arc" cx="60" cy="60" r="55"/>
         <path class="ll-shackle" d="M47 60 V47 a13 13 0 0 1 26 0 V60"/>
         <rect class="ll-body" x="38" y="57" width="44" height="34" rx="9"/>
         <circle class="ll-key" cx="60" cy="72" r="4"/>
       </svg>
     </div>
-    <h2 id="prog-title">Working…</h2>
-    <p class="muted small" id="prog-file"></p>
-    <ol class="steps" id="prog-steps"></ol>
-    <div class="pbar" id="prog-bar"><div></div></div>
+    <div class="t-body">
+      <div class="t-head"><strong class="t-title"></strong><button class="icon-btn t-x" type="button">✕</button></div>
+      <div class="t-file muted small"></div>
+      <div class="t-step small"></div>
+      <div class="pbar"><div></div></div>
+    </div>
   </div>
-</dialog>
+</template>
 
 <!-- Vault door: plays once after a successful unlock -->
 <div id="vault-door" hidden aria-hidden="true">
