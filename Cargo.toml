@@ -7,7 +7,7 @@ version = "0.1.5"
 edition = "2024"
 rust-version = "1.100"
 publish = false
-# Licence and authors are to be decided by the project owners (DESIGN.md U9).
+license = "MIT"
 
 [workspace.dependencies]
 # Cryptographic dependencies are pinned exactly; Cargo.lock pins the rest.

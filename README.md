@@ -93,3 +93,7 @@ Locally, `build.cmd tauri build` makes the same installer in
 - Two devices adding documents at the same moment can drop one index record (Drive has no
   compare-and-swap).
 - The app needs `vulkan-1.dll`, which ships with GPU drivers.
+
+## License
+
+[MIT](LICENSE). The AI models the app downloads at first use (Qwen3, nomic-embed-text) come with their own licenses (Apache-2.0).
