@@ -3,9 +3,27 @@
 // link to the Releases page.
 const REPO = "Yashasvaddi/SECUREVAULT-AI";
 
+// Android phones and tablets get the APK from every download button instead of the Windows
+// installer (the separate Android button is then redundant). The APK link is the one in the
+// page's Android buttons, so it is kept in one place.
+const ANDROID = /Android/i.test(navigator.userAgent);
+if (ANDROID) {
+  const apk = document.querySelector(".apk-link");
+  const icon = apk.querySelector("svg");
+  for (const a of document.querySelectorAll(".dl-link")) {
+    a.href = apk.href;
+    a.setAttribute("download", "");
+    const label = a.querySelector("span");
+    if (label) { label.textContent = "Download for Android"; a.querySelector("svg").replaceWith(icon.cloneNode(true)); }
+  }
+  for (const a of document.querySelectorAll(".apk-link")) a.style.display = "none";
+  document.getElementById("dl-meta").textContent = "Android 8 or newer · 64-bit phones and tablets · preview";
+}
+
 fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
   .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
   .then((rel) => {
+    if (ANDROID) return;
     const asset = (rel.assets || []).find((a) => /setup\.exe$/i.test(a.name));
     if (!asset) return;
     for (const a of document.querySelectorAll(".dl-link")) a.href = asset.browser_download_url;
