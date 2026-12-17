@@ -264,3 +264,17 @@ footer a:hover { color: var(--ink); text-decoration: underline; }
 .google-use h3 { font-size: 1.05rem; margin-bottom: 8px; }
 .google-use p { font-size: .93rem; color: var(--ink-2); }
 .fine a { text-decoration: underline; text-underline-offset: 2px; }
+
+/* ---------------------------------------------------------------- contact page */
+.contact-page { max-width: 960px; margin: 56px auto 24px; }
+.contact-page h1 { font-size: clamp(2.2rem, 4vw, 3rem); }
+.contact-page .sub { color: var(--muted); margin: 8px 0 30px; max-width: 620px; }
+.contact-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+.contact-card { display: flex; flex-direction: column; gap: 8px; padding: 26px 28px; border-radius: 20px; transition: transform .2s, box-shadow .2s; }
+.contact-card:hover { transform: translateY(-2px); }
+.contact-card svg { width: 26px; height: 26px; fill: var(--ink); margin-bottom: 4px; }
+.contact-card h2 { font-size: 1.2rem; letter-spacing: -.02em; }
+.contact-card p { color: var(--ink-2); font-size: .94rem; flex: 1; }
+.contact-card .go { color: var(--sky); font-weight: 600; font-size: .92rem; word-break: break-word; }
+@media (max-width: 720px) { .contact-grid { grid-template-columns: 1fr; } .contact-page { margin-top: 32px; } }
+@media (max-width: 560px) { footer { flex-wrap: wrap; gap: 10px 18px; } footer span { flex-basis: 100%; } }
