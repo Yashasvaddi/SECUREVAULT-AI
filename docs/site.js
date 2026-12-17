@@ -15,10 +15,69 @@ fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accep
   })
   .catch(() => {});
 
+// The ad: our thumbnail until the visitor presses play, then YouTube's player (privacy-enhanced
+// domain). While it plays, the ambient light behind it follows the frame on screen: the colours
+// come from ad-ambient.json (pre-computed from the video, 4 a second) at the player's current time.
+// Without JavaScript the link opens the video on YouTube; if the player API cannot load, a plain
+// embed plays without the ambient light.
+const yt = document.querySelector(".yt");
+const adSection = document.getElementById("ad");
+const glows = [...document.querySelectorAll(".ambient i")];
+const plainEmbed = () => {
+  const f = document.createElement("iframe");
+  f.src = `https://www.youtube-nocookie.com/embed/${yt.dataset.id}?autoplay=1&rel=0&modestbranding=1&playsinline=1&cc_load_policy=0`;
+  f.title = "SecureVault AI: the 60-second ad";
+  f.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
+  f.allowFullscreen = true;
+  (document.getElementById("yt-player") || yt).replaceWith(f);
+};
+function loadApi() {
+  if (window.YT && YT.Player) return Promise.resolve();
+  return new Promise((ok, fail) => {
+    const prev = window.onYouTubeIframeAPIReady;
+    window.onYouTubeIframeAPIReady = () => { prev && prev(); ok(); };
+    const s = document.createElement("script");
+    s.src = "https://www.youtube.com/iframe_api"; s.onerror = fail;
+    document.head.append(s);
+    setTimeout(fail, 6000);
+  });
+}
+yt.addEventListener("click", async (e) => {
+  e.preventDefault();
+  const slot = document.createElement("div"); slot.id = "yt-player";
+  yt.replaceWith(slot);
+  try {
+    const [track] = await Promise.all([fetch("ad-ambient.json").then((r) => r.json()).catch(() => null), loadApi()]);
+    let captionsOff = false;
+    const player = new YT.Player("yt-player", {
+      host: "https://www.youtube-nocookie.com", videoId: yt.dataset.id,
+      playerVars: { autoplay: 1, rel: 0, modestbranding: 1, playsinline: 1, cc_load_policy: 0 },
+      events: {
+        onReady: (ev) => { ev.target.getIframe().title = "SecureVault AI: the 60-second ad"; ev.target.playVideo(); },
+        onStateChange: (ev) => {
+          adSection.classList.toggle("playing", ev.data === YT.PlayerState.PLAYING);
+          // the captions are part of the picture already; YouTube's own track would cover them
+          if (ev.data === YT.PlayerState.PLAYING && !captionsOff) { captionsOff = true; ev.target.unloadModule("captions"); }
+        },
+      },
+    });
+    if (!track || matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    let last = -1;
+    const follow = () => {
+      const t = typeof player.getCurrentTime === "function" ? player.getCurrentTime() : 0;
+      const i = Math.min(track.c.length - 1, Math.floor(t * track.fps));
+      if (i !== last && i >= 0) { last = i; track.c[i].forEach((hex, k) => { glows[k].style.backgroundColor = "#" + hex; }); }
+      requestAnimationFrame(follow);
+    };
+    follow();
+  } catch { plainEmbed(); }
+});
+
 // ---------------------------------------------------------------- app preview
 // A working mock-up with sample data. It plays a tour on a loop (Files -> add a document ->
 // Ask -> type a question -> answer with its source); any click by the visitor takes over,
-// and "Replay tour" starts it again. Nothing leaves the page: the answers are canned.
+// and the tour starts again by itself after 10 seconds without interaction. Nothing leaves
+// the page: the answers are canned.
 const demo = document.getElementById("demo");
 const q = (s) => demo.querySelector(s);
 const STILL = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -95,7 +154,7 @@ async function upload(tok) {
   for (let i = 0; i < STEPS.length; i++) {
     step.textContent = `Step ${i + 1} of ${STEPS.length}: ${STEPS[i]}`;
     bar.style.width = `${((i + 1) / STEPS.length) * 100}%`;
-    await wait(STILL ? 0 : 620, tok);
+    await wait(STILL ? 0 : 420, tok);
   }
   task.hidden = true; hasDoc = true; renderFiles();
 }
@@ -106,13 +165,13 @@ async function ask(question, tok) {
   bubble("me", question);
   const thinking = bubble("ai", "Thinking"); thinking.lastChild.remove(); thinking.append(el("span", "thinking", "Thinking"));
   unlock();
-  await wait(STILL ? 0 : 1100, tok);
+  await wait(STILL ? 0 : 800, tok);
   thinking.remove();
   const hit = hasDoc && ANSWERS.find(([re]) => re.test(question));
   const answer = !hasDoc ? "Your vault is empty. Add a document in Files first, then ask about it."
     : hit ? hit[1] : `I couldn't find that in your documents. (This demo only knows ${DOC.name}.)`;
   const b = bubble("ai", ""), body = b.lastChild;
-  for (const w of answer.split(" ")) { body.textContent += (body.textContent ? " " : "") + w; await wait(STILL ? 0 : 55, tok); }
+  for (const w of answer.split(" ")) { body.textContent += (body.textContent ? " " : "") + w; await wait(STILL ? 0 : 38, tok); }
   if (hit) b.append(el("span", "src", `${DOC.name} · relevance ${hit[2].toFixed(2)}`));
   b.append(el("span", "took", `Answered in ${((performance.now() - t0) / 1000).toFixed(1)} s`));
   while (chat.children.length > 4) chat.firstElementChild.remove();
@@ -128,9 +187,9 @@ function spot(target) {
 async function click(target, tok) {
   const [x, y] = spot(target);
   cur.style.transform = `translate(${x}px, ${y}px)`;
-  await wait(750, tok);
+  await wait(480, tok);
   cur.classList.add("press"); target.classList.add("pressed");
-  await wait(170, tok);
+  await wait(130, tok);
   cur.classList.remove("press"); target.classList.remove("pressed");
 }
 const tab = (v) => q(`.win-side [data-view="${v}"]`);
@@ -141,29 +200,31 @@ function reset() {
 }
 async function tour() {
   const tok = live = {};
-  reset(); cur.removeAttribute("hidden"); q(".d-replay").hidden = true; input.readOnly = true;
+  clearTimeout(idle);
+  reset(); cur.removeAttribute("hidden"); input.readOnly = true;
   try {
     for (;;) {
-      await wait(900, tok);
-      await click(tab("files"), tok); show("files"); await wait(500, tok);
-      await click(q(".d-add"), tok); picker.hidden = false; await wait(400, tok);
+      await wait(600, tok);
+      await click(tab("files"), tok); show("files"); await wait(300, tok);
+      await click(q(".d-add"), tok); picker.hidden = false; await wait(250, tok);
       await click(q(".d-pick"), tok); q(".d-pick").classList.add("sel");
       await click(q(".d-open"), tok); picker.hidden = true;
-      await upload(tok); await wait(1500, tok);
-      await click(tab("ask"), tok); show("ask"); await wait(400, tok);
+      await upload(tok); await wait(1000, tok);
+      await click(tab("ask"), tok); show("ask"); await wait(250, tok);
       await click(input, tok);
-      for (const ch of QUESTION) { input.value += ch; await wait(45, tok); }
-      await wait(300, tok);
+      for (const ch of QUESTION) { input.value += ch; await wait(30, tok); }
+      await wait(200, tok);
       await click(q(".d-send"), tok); input.value = "";
       await ask(QUESTION, tok);
-      await wait(5000, tok);
+      await wait(4000, tok);
       reset();
     }
   } catch (e) { if (e !== STOP) throw e; }
 }
 function stopTour() {
   if (!live) return;
-  live = null; cur.setAttribute("hidden", ""); input.readOnly = false; q(".d-replay").hidden = false;
+  live = null; cur.setAttribute("hidden", ""); input.readOnly = false;
+  resumeLater();
   picker.hidden = true; q(".d-pick").classList.remove("sel");
   if (!task.hidden) { task.hidden = true; hasDoc = true; renderFiles(); }   // an interrupted upload finishes
   chat.querySelectorAll(".thinking").forEach((t) => t.closest(".bubble").remove());
@@ -179,12 +240,12 @@ q(".d-vclose").onclick = () => { viewer.hidden = true; };
 q(".composer").onsubmit = (e) => { e.preventDefault(); stopTour(); const v = input.value.trim(); if (!v) return; input.value = ""; ask(v); };
 input.addEventListener("pointerdown", stopTour);
 q(".d-lockbtn").onclick = () => { stopTour(); relock(); chat.replaceChildren(); show("ask"); };
-q(".d-replay").onclick = () => { demo.classList.remove("min"); tour(); };
-q(".tl.close").onclick = () => { stopTour(); demo.classList.add("closed"); q(".d-closed").hidden = false; };
-q(".d-reopen").onclick = () => { demo.classList.remove("closed", "min", "max"); q(".d-closed").hidden = true; STILL ? finalState() : tour(); };
-q(".tl.min").onclick = () => { stopTour(); demo.classList.toggle("min"); };
-q(".tl.max").onclick = () => demo.classList.toggle("max");
+// after the visitor's last click or key press in the demo, the tour resumes on its own
+const IDLE_MS = 10000;
+let idle;
+const resumeLater = () => { if (live || STILL) return; clearTimeout(idle); idle = setTimeout(tour, IDLE_MS); };
+for (const type of ["pointerdown", "keydown", "input"]) demo.addEventListener(type, resumeLater);
 
 // reduced motion: no tour, just the finished state, still clickable
 function finalState() { reset(); hasDoc = true; renderFiles(); bubble("me", QUESTION); const b = bubble("ai", ANSWERS[3][1]); b.append(el("span", "src", `${DOC.name} · relevance 0.82`)); unlock(); }
-if (STILL) { finalState(); q(".d-replay").hidden = true; } else tour();
+if (STILL) finalState(); else tour();

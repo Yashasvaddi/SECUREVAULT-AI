@@ -5,6 +5,10 @@ answers questions about them with an AI that runs on your computer. Everything i
 encrypted on the device first: Drive only ever stores ciphertext, and there is no server
 of ours.
 
+[![Watch the 60-second SecureVault AI ad on YouTube](docs/ad-thumbnail.jpg)](https://youtu.be/HE0YR-0Jp_A)
+
+**[▶ Watch the 60-second ad on YouTube](https://youtu.be/HE0YR-0Jp_A)**
+
 ## Download
 
 Get the latest `SecureVault AI_x.y.z_x64-setup.exe` from the **Releases** page of this
