@@ -11,10 +11,10 @@ of ours.
 
 ## Download
 
-Get the latest `SecureVault AI_x.y.z_x64-setup.exe` from the **Releases** page of this
+Get the latest `SecureVault.AI_x.y.z_x64-setup.exe` from the **Releases** page of this
 repository, run it, and sign in with Google. No administrator rights are needed. The
 installer is not code-signed yet, so Windows SmartScreen may say the publisher is unknown:
-choose **More info**, then **Run anyway**.
+choose **More info**, then **Run anyway**. See the [code signing policy](https://securevaultai.yashasvaddi.me/code-signing.html).
 
 ## How it works
 

@@ -75,7 +75,7 @@ jobs:
         run: |
           set -u
           setup=$(ls dist/*-setup.exe)
-          notes="Download the setup file below, run it, and sign in with Google. On first use the app downloads its AI models (2.6 GB) or uses your Ollama. Windows may warn that the publisher is unknown (the installer is not code-signed yet): choose More info, then Run anyway."
+          notes="Download the setup file below, run it, and sign in with Google. On first use the app downloads its AI models (2.6 GB) or uses your Ollama. Windows may warn that the publisher is unknown (the installer is not code-signed yet): choose More info, then Run anyway. Code signing policy: https://securevaultai.yashasvaddi.me/code-signing.html"
           # Reuse a release (or draft) left by an earlier, interrupted attempt.
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --draft --title "SecureVault AI $TAG" --notes "$notes"

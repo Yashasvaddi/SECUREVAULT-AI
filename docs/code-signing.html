@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Code signing policy · SecureVault AI</title>
+  <meta name="description" content="How SecureVault AI releases are built and code-signed, and who approves them.">
+  <meta name="theme-color" content="#e9e8f8">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="nav glass">
+  <a class="brand" href="./" aria-label="SecureVault AI home">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z" fill="#0b1220"/><path d="M9.5 11V9.5a2.5 2.5 0 0 1 5 0V11" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="8.5" y="11" width="7" height="5.5" rx="1.4" fill="#fff"/></svg>
+    SecureVault AI
+  </a>
+  <nav aria-label="Sections">
+    <a href="./#ad">Video</a>
+    <a href="./#features">Features</a>
+    <a href="./#how">How it works</a>
+    <a href="./#privacy">Privacy</a>
+    <a href="./#faq">FAQ</a>
+    <a href="./#open-source">Contribute</a>
+  </nav>
+  <a class="btn small solid" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+</header>
+
+<main id="top">
+  <article class="policy glass">
+    <h1>Code signing policy</h1>
+    <p class="updated">Effective 18 December 2026</p>
+
+    <p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by
+      <a href="https://signpath.org">SignPath Foundation</a>.</p>
+    <p class="limited"><b>Status:</b> SecureVault AI has applied to SignPath Foundation for code signing. Releases up to and
+      including version 0.1.8 are not signed, so Windows may warn that the publisher is unknown.</p>
+
+    <h2>What is signed</h2>
+    <ul>
+      <li>The Windows installer (<code>SecureVault.AI_&lt;version&gt;_x64-setup.exe</code>) and the SecureVault AI program inside it.</li>
+      <li>Only files built from this project's own source code are signed. Nothing from other projects is signed under
+        this certificate.</li>
+      <li>The Android app is signed separately with the project's own Android signing key, not with this certificate.</li>
+    </ul>
+
+    <h2>How releases are built</h2>
+    <ul>
+      <li>Every release is built from the public <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub repository</a>
+        by GitHub Actions, on GitHub-hosted machines, from a version tag. No release is built or signed on a personal computer.</li>
+      <li>The build compiles everything from source, including the built-in AI engine (llama.cpp).</li>
+      <li>Each signing request is approved by hand before the release is published.</li>
+      <li>If WebView2 is missing, the installer downloads Microsoft's own WebView2 installer, which Microsoft signs.</li>
+    </ul>
+
+    <h2>Team roles</h2>
+    <table>
+      <thead><tr><th>Role</th><th>Members</th></tr></thead>
+      <tbody>
+        <tr><td>Committers and reviewers</td><td><a href="https://github.com/Yashasvaddi">Yashas Vaddi</a></td></tr>
+        <tr><td>Approvers</td><td><a href="https://github.com/Yashasvaddi">Yashas Vaddi</a></td></tr>
+      </tbody>
+    </table>
+    <p>Changes from anyone outside the team arrive as pull requests and are reviewed by a committer before they are merged.
+      Team members use multi-factor authentication for GitHub and SignPath.</p>
+
+    <h2>Privacy</h2>
+    <p>This program will not transfer any information to other networked systems unless specifically requested by the user
+      or the person installing or operating it. SecureVault AI contacts Google (sign-in and your own Google Drive) and,
+      if you choose to download the built-in AI models, Hugging Face. Details are in the <a href="privacy.html">privacy policy</a>.</p>
+
+    <h2>Checking a signature</h2>
+    <p>Once releases are signed, right-click the downloaded installer, choose <b>Properties</b>, then the
+      <b>Digital Signatures</b> tab. The signer should be SignPath Foundation. If a SecureVault AI installer is signed by
+      anyone else, or a signed file looks wrong, please report it by email (see the <a href="contact.html">contact page</a>).</p>
+  </article>
+</main>
+
+<footer>
+  <span>SecureVault AI</span>
+  <a href="contact.html">Contact</a>
+  <a href="privacy.html">Privacy policy</a>
+  <a href="code-signing.html">Code signing policy</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases">All releases</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/blob/main/LICENSE">MIT license</a>
+</footer>
+</body>
+</html>

@@ -297,3 +297,4 @@ section[id] { scroll-margin-top: 26px; }
 .nav-contrib-link { white-space: nowrap; overflow: hidden; max-width: 120px;
   transition: max-width .45s var(--ease), opacity .35s var(--ease), padding .45s var(--ease), margin .45s var(--ease), background .2s !important; }
 .at-hero .nav-contrib-link { max-width: 0; opacity: 0; padding-left: 0 !important; padding-right: 0 !important; margin-left: -4px; }
+.sign-note { font-size: .82rem; color: var(--muted); } .sign-note a { text-decoration: underline; text-underline-offset: 2px; }
