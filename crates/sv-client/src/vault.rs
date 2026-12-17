@@ -1125,19 +1125,25 @@ impl Vault {
     }
 
     /// Hide the document (delete record), then remove its file from Drive.
-    pub fn delete(&mut self, doc_id: &str) -> Result<()> {
+    pub fn delete(&mut self, doc_id: &str, progress: Progress) -> Result<()> {
         let id = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
         // 1. the encrypted file, permanently; if this fails nothing else changes
+        progress("removing", Some(0));
         if let Some(f) = self.files.get(doc_id) {
             self.s.drive.delete(&self.s.tok()?, &f.id)?;
         }
         // 2. a delete marker, so the document is gone on every device even if 3 fails
+        progress("marking", Some(25));
         let rec = self.seal_record(id, OP_DEL, b"del")?;
         self.append(&rec)?;
+        progress("erasing", Some(50));
         // 3. its text and embeddings: rewrite the index without them (refresh starts it,
         //    this call reports any failure)
         self.refresh()?;
-        self.compact(&self.s.tok()?)
+        progress("indexing", Some(75));
+        self.compact(&self.s.tok()?)?;
+        progress("indexing", Some(100));
+        Ok(())
     }
 
     /// Answer from the top-5 chunks across all indexed documents.

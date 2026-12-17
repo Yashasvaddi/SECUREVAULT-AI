@@ -76,8 +76,10 @@ const STAGES = {
     ["encrypting", "Encrypting on this device"], ["uploading", "Uploading to Google Drive"], ["indexing", "Saving the encrypted index"]],
   read: [["downloading", "Downloading from Google Drive"], ["decrypting", "Decrypting on this device"]],
   setup: [["downloading", "Downloading"], ["verifying", "Checking the file"]],
+  delete: [["removing", "Removing it from Google Drive"], ["marking", "Marking it deleted"],
+    ["erasing", "Erasing its text and embeddings"], ["indexing", "Saving the search index"]],
 };
-const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI" };
+const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI", delete: "Deleting from your vault" };
 const tasks = new Map();
 let taskSeq = Date.now(); // ids stay unique across reloads of the page
 
@@ -99,16 +101,22 @@ function startTask(op, file = "", show = false) {
     invoke("cancel", { task: t.id }).catch(() => {});
     if (op === "read") endTask(t); // nothing is waited for: the decrypted result is dropped
   };
+  // A delete is not stopped halfway (Drive and the index would disagree); it shows its elapsed time.
+  if (op === "delete") {
+    x.hidden = true;
+    const t0 = Date.now();
+    t.timer = setInterval(() => { card.querySelector(".t-time").textContent = `${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
+  }
   tasks.set(t.id, t);
   stepTask(t, null, null);
   if (show) $("tasks").append(card);
   return t;
 }
-function endTask(t) { tasks.delete(t.id); t.card.remove(); }
+function endTask(t) { clearInterval(t.timer); tasks.delete(t.id); t.card.remove(); }
 function stepTask(t, stage, pct) {
   const list = STAGES[t.op] || [];
   const k = list.findIndex(([s]) => s === stage);
-  t.card.querySelector(".t-step").textContent = k < 0 ? "Starting…"
+  t.card.querySelector(".t-step").textContent = k < 0 ? (t.op === "delete" ? "Waiting for the vault…" : "Starting…")
     : `Step ${k + 1} of ${list.length}: ${list[k][1]}${pct != null ? ` · ${pct}%` : ""}`;
   // Upload: open lock that snaps shut at "encrypting". Read: shut lock that opens at "decrypting".
   const at = (name) => k >= list.findIndex(([s]) => s === name);
@@ -490,7 +498,10 @@ function renderFiles(list) {
     })));
     acts.append(button("Delete", "danger", (b) => {
       if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
-      return run(b, "Erasing…", async () => { await invoke("delete", { docId: d.doc_id }); renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
+      return run(b, "Erasing…", async () => {
+        const t = startTask("delete", d.name, true);
+        try { await invoke("delete", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
+        renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
     }));
     card.append(top, tag, acts);
     box.append(card);
@@ -539,8 +550,10 @@ $("form-ask").addEventListener("submit", (e) => {
   chat.append(u, thinking); chat.scrollTop = chat.scrollHeight;
   f.question.value = "";
   run(e.submitter, "…", async () => {
+    const t0 = performance.now();
     const a = await invoke("ask", { question: q, model: f.model.value });
     const m = agentMsg(a.answer);
+    m.append(el("div", "took", `Answered in ${((performance.now() - t0) / 1000).toFixed(1)} s`));
     const src = el("div", "sources");
     for (const s of a.sources.filter((s, i, all) => all.findIndex((x) => x.doc_id === s.doc_id) === i)) {
       const row = el("div", "source");

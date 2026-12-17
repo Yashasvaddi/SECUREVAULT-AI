@@ -454,8 +454,16 @@ fn cancel(st: State<AppState>, task: u64) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn delete(st: State<AppState>, doc_id: String) -> Res<()> {
-    with_vault(&st, |v| v.delete(&doc_id))
+fn delete(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<()> {
+    with_vault(&st, |v| {
+        let name = v
+            .docs()
+            .iter()
+            .find(|d| d.doc_id == doc_id)
+            .map(|d| d.name.clone())
+            .unwrap_or_default();
+        v.delete(&doc_id, &progress(&app, task, "delete", &name, 1, 1))
+    })
 }
 
 #[tauri::command(async)]

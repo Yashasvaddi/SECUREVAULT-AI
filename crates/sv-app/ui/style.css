@@ -230,6 +230,7 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 .msg.agent.thinking p { color: var(--muted); }
 .msg.agent.thinking p::after { content: ""; animation: dots 1.2s steps(4) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
+.took { margin-top: 8px; font-size: .72rem; color: var(--muted); white-space: normal; }
 .sources { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; white-space: normal; }
 .source { display: flex; justify-content: space-between; gap: 10px; align-items: center; font-size: .8rem; padding: 5px 5px 5px 12px;
   border-radius: 11px; background: rgba(255,255,255,.6); border: 1px solid var(--line); }
@@ -246,7 +247,7 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 
 /* ---------- files */
 .files { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; align-content: start; padding-bottom: 8px; }
-.file { padding: 18px; display: flex; flex-direction: column; gap: 12px; transition: transform .25s var(--ease), box-shadow .25s; }
+.file { min-width: 0; padding: 18px; background: linear-gradient(180deg, var(--glass-2), var(--glass)); border: 1px solid var(--line-hi); border-radius: var(--r); box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px; transition: transform .25s var(--ease), box-shadow .25s; }
 .file:hover { transform: translateY(-2px); box-shadow: var(--shadow), 0 30px 50px -30px rgba(20,60,120,.55); }
 .file-top { display: flex; gap: 14px; align-items: center; }
 .icon { width: 42px; height: 50px; border-radius: 10px; display: grid; place-items: end center; padding-bottom: 7px; font: inherit; font-weight: 700; font-size: .6rem; letter-spacing: .08em;
@@ -313,6 +314,7 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
 .t-head { display: flex; align-items: center; gap: 8px; }
 .t-title { flex: 1; font-size: .92rem; }
 .t-x { width: 28px; height: 28px; flex: none; font-size: .8rem; }
+.t-time { margin-left: auto; font-variant-numeric: tabular-nums; }
 .t-file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .t-step { color: var(--ink-2); }
 .task .pbar { margin-top: 4px; }

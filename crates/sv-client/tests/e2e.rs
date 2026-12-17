@@ -168,7 +168,7 @@ type Upload = (String, String, Vec<String>, usize, Vec<u8>);
 #[derive(Default)]
 struct GState {
     files: BTreeMap<String, DFile>,
-    /// upload id → (owner, name, parents, total size, bytes so far)
+    /// upload id â†’ (owner, name, parents, total size, bytes so far)
     uploads: HashMap<String, Upload>,
     revoked: HashSet<String>,
     next: u64,
@@ -675,7 +675,7 @@ fn google_create_store_view_unlock_elsewhere_delete() {
             .unwrap()
             .contains("SAFFRON")
     );
-    p.delete(&t.doc.doc_id).unwrap();
+    p.delete(&t.doc.doc_id, &|_, _| {}).unwrap();
     assert_eq!(p.docs().len(), 2);
     assert_eq!(p.index_records(), 2); // the deleted document's records are rewritten away
     assert_eq!(
@@ -738,10 +738,10 @@ fn index_appends_syncs_and_compacts() {
 
     // Every delete rewrites the index without the document: no markers, no old records.
     for id in &ids[..8] {
-        a.delete(id).unwrap();
+        a.delete(id, &|_, _| {}).unwrap();
     }
     assert_eq!(a.index_records(), 3, "only the 3 live documents remain");
-    a.delete(&ids[8]).unwrap();
+    a.delete(&ids[8], &|_, _| {}).unwrap();
     assert_eq!(a.index_records(), 2);
 
     b.refresh().unwrap();
@@ -865,7 +865,7 @@ fn offline_unlock_lists_and_answers() {
     for r in [
         o.read(&id, &quiet).map(drop),
         o.add_bytes("x.txt", b"x", &quiet).map(drop),
-        o.delete(&id),
+        o.delete(&id, &|_, _| {}),
     ] {
         assert!(r.err().unwrap().0.contains("offline"));
     }
