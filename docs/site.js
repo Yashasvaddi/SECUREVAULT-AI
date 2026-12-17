@@ -20,6 +20,18 @@ if (ANDROID) {
   document.getElementById("dl-meta").textContent = "Android 8 or newer · 64-bit phones and tablets · preview";
 }
 
+// Homepage nav: offer Contribute in the black nav button while the hero's own download button is
+// on screen, and Download once it has scrolled away (see .at-hero in style.css).
+const heroDl = document.getElementById("download");
+if (heroDl && "IntersectionObserver" in window) {
+  const contrib = document.querySelector(".nav-contrib"), dl = document.querySelector(".nav-dl");
+  new IntersectionObserver(([e]) => {
+    document.documentElement.classList.toggle("at-hero", e.isIntersecting);
+    contrib.tabIndex = e.isIntersecting ? 0 : -1;  // only the visible button is reachable by keyboard
+    dl.tabIndex = e.isIntersecting ? -1 : 0;
+  }, { rootMargin: "-80px 0px 0px 0px" }).observe(heroDl);  // the sticky nav covers the top 80px
+}
+
 fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
   .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
   .then((rel) => {

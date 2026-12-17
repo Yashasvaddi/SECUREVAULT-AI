@@ -45,13 +45,13 @@ svg { flex: none; }
 .nav nav { display: flex; gap: 4px; }
 .nav nav a { padding: 7px 14px; border-radius: 999px; font-size: .9rem; color: var(--ink-2); transition: background .2s; }
 .nav nav a:hover { background: rgba(255,255,255,.8); color: var(--ink); }
-@media (max-width: 720px) { .nav nav { display: none; } }
+@media (max-width: 900px) { .nav nav { display: none; } } /* the links stop fitting on one line below this */
 
 main { width: min(1120px, calc(100% - 40px)); margin: 0 auto; }
 
 /* hero */
-.hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding: 88px 0 56px; }
-@media (max-width: 940px) { .hero { grid-template-columns: 1fr; padding-top: 56px; } }
+.hero { display: grid; grid-template-columns: 1.05fr 1fr; gap: 56px; align-items: center; padding: 32px 0 56px; }
+@media (max-width: 940px) { .hero { grid-template-columns: 1fr; padding-top: 32px; } }
 .hero-copy { animation: rise .9s var(--ease) both; }
 .eyebrow { display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px; border-radius: 999px; font-size: .74rem; font-weight: 600;
   letter-spacing: .14em; text-transform: uppercase; color: var(--ink-2); background: rgba(255,255,255,.65); border: 1px solid var(--edge); margin-bottom: 24px; }
@@ -170,7 +170,7 @@ h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); letter-spacing: -.05em; margin-bot
 .yt { position: absolute; inset: 0; display: block; overflow: hidden; }
 /* ambient light: soft colour behind the video that follows what is on screen (site.js + ad-ambient.json) */
 .ambient { position: absolute; inset: -70px -90px; z-index: 0; pointer-events: none; filter: blur(70px); opacity: .55; transition: opacity 1s var(--ease); }
-@media (max-width: 720px) { .ambient { inset: -50px -16px; } } /* box must stay inside the 20px page margin, or phones zoom the page out */
+@media (max-width: 1100px) { .ambient { inset: -50px -16px; } } /* box must stay inside the 20px page margin, or phones zoom the page out */
 #ad.playing .ambient { opacity: .9; }
 .ambient i { position: absolute; top: 12%; bottom: 12%; width: 44%; border-radius: 50%; transition: background-color .45s linear; }
 .ambient i:nth-child(1) { left: 0; background-color: #f2b8ab; }
@@ -282,3 +282,17 @@ footer a:hover { color: var(--ink); text-decoration: underline; }
 .contact-grid.three { grid-template-columns: repeat(3, 1fr); }
 .contact-card h3 { font-size: 1.1rem; letter-spacing: -.02em; }
 @media (max-width: 900px) { .contact-grid.three { grid-template-columns: 1fr; } }
+/* nav jumps: land each heading clear of the sticky nav (the privacy card has no top padding of its own) */
+section[id] { scroll-margin-top: 26px; }
+#privacy { scroll-margin-top: 90px; }
+
+/* Homepage nav: while the hero's download buttons are visible (html.at-hero, set by site.js) the
+   black button says Contribute; past the hero it says Download and Contribute slides into the links. */
+.nav-cta { display: grid; justify-items: end; }
+.nav-cta > a { grid-area: 1 / 1; transition: opacity .3s var(--ease), transform .3s var(--ease), visibility .3s; }
+.nav-contrib, .at-hero .nav-dl { opacity: 0; transform: translateY(8px); visibility: hidden; pointer-events: none; }
+.at-hero .nav-dl { transform: translateY(-8px); }
+.at-hero .nav-contrib { opacity: 1; transform: none; visibility: visible; pointer-events: auto; }
+.nav-contrib-link { white-space: nowrap; overflow: hidden; max-width: 120px;
+  transition: max-width .45s var(--ease), opacity .35s var(--ease), padding .45s var(--ease), margin .45s var(--ease), background .2s !important; }
+.at-hero .nav-contrib-link { max-width: 0; opacity: 0; padding-left: 0 !important; padding-right: 0 !important; margin-left: -4px; }

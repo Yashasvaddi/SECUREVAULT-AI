@@ -23,6 +23,7 @@
       }
       fit();
       addEventListener("resize", fit);
+      document.documentElement.classList.add("at-hero");  // nav starts on Contribute; site.js corrects it if opened mid-page
     })();
   </script>
 </head>
@@ -35,13 +36,18 @@
     SecureVault AI
   </a>
   <nav aria-label="Sections">
+    <a href="#ad">Video</a>
     <a href="#features">Features</a>
     <a href="#how">How it works</a>
     <a href="#privacy">Privacy</a>
     <a href="#faq">FAQ</a>
-    <a href="#open-source">Contribute</a>
+    <a class="nav-contrib-link" href="#open-source">Contribute</a>
   </nav>
-  <a class="btn small solid dl-link" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+  <!-- While the hero's own download buttons are on screen, this slot offers Contribute instead (site.js) -->
+  <div class="nav-cta">
+    <a class="btn small solid nav-contrib" href="#open-source" tabindex="-1">Contribute</a>
+    <a class="btn small solid dl-link nav-dl" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+  </div>
 </header>
 
 <main id="top">
