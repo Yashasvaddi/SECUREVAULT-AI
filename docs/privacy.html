@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy · SecureVault AI</title>
+  <meta name="description" content="How SecureVault AI handles your documents and your Google account data.">
+  <meta name="theme-color" content="#e9e8f8">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="nav glass">
+  <a class="brand" href="./" aria-label="SecureVault AI home">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z" fill="#0b1220"/><path d="M9.5 11V9.5a2.5 2.5 0 0 1 5 0V11" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="8.5" y="11" width="7" height="5.5" rx="1.4" fill="#fff"/></svg>
+    SecureVault AI
+  </a>
+  <nav aria-label="Sections">
+    <a href="./#features">Features</a>
+    <a href="./#how">How it works</a>
+    <a href="./#privacy">Privacy</a>
+    <a href="./#faq">FAQ</a>
+  </nav>
+  <a class="btn small solid" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+</header>
+
+<main id="top">
+  <article class="policy glass">
+    <h1>Privacy policy</h1>
+    <p class="updated">Effective 18 December 2026</p>
+
+    <p>SecureVault AI is a free, open-source app for Windows and Android. It encrypts your documents on your device,
+      stores them in your own Google Drive, and answers questions about them with an AI model that runs on your device.
+      This policy explains what data the app handles, where it goes, and what control you have over it. It applies to
+      the SecureVault AI app and to this website.</p>
+
+    <h2>The short version</h2>
+    <ul>
+      <li>SecureVault AI has no server of its own. We (the developer) never receive your documents, your questions,
+        your password or your Google data.</li>
+      <li>Your documents are encrypted on your device before they are uploaded to your Google Drive.</li>
+      <li>The AI runs on your device. Your documents and questions are not sent to any AI service.</li>
+      <li>There are no ads, no analytics and no tracking, in the app or on this website.</li>
+    </ul>
+
+    <h2 id="google">Google account data</h2>
+    <p>You sign in to SecureVault AI with Google. The app asks Google for these permissions and nothing else:</p>
+    <table>
+      <thead><tr><th>Permission</th><th>What the app gets</th><th>Why</th></tr></thead>
+      <tbody>
+        <tr><td><code>openid</code>, <code>email</code></td>
+          <td>Your Google account ID and email address</td>
+          <td>To identify which vault is yours and show which account you are signed in with.</td></tr>
+        <tr><td><code>drive.file</code></td>
+          <td>Access to the files and folder this app creates in your Google Drive, and no others</td>
+          <td>To store your encrypted documents, the encrypted search index and the encrypted vault settings,
+            and to read them back.</td></tr>
+      </tbody>
+    </table>
+    <p>The app cannot see, read or change any other file in your Google Drive. In your Drive, the app creates one
+      folder named "SecureVault AI". The files in it are encrypted, and their names are random identifiers rather than
+      your file names.</p>
+    <p><b>How Google data is used.</b> Your email address and account ID are used only to sign you in and to find your vault.
+      Your Drive is used only to store and read back your own encrypted vault. Google data is processed on your device by
+      the app; it is not sent to the developer or to anyone else, it is not sold, it is not used for advertising, and it
+      is not used to develop, improve or train any AI or machine-learning model.</p>
+    <p><b>How Google data is stored.</b> Your email address is saved in the app's data folder on your device, so the app can
+      show which account you used and open your vault offline. The sign-in tokens Google issues are kept in the app's
+      memory while it runs and are not written to disk.</p>
+    <p class="limited">SecureVault AI's use and transfer to any other app of information received from Google APIs will adhere to
+      the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+      including the Limited Use requirements.</p>
+
+    <h2>Your documents and questions</h2>
+    <ul>
+      <li><b>Documents.</b> When you add a document, the app reads its text on your device, encrypts the document, and uploads
+        the encrypted copy to your Drive. The encryption keys come from your vault password, which never leaves your device.</li>
+      <li><b>Search index.</b> To find relevant passages, the app makes an index of your documents' text. It is encrypted
+        before it is uploaded, and an encrypted copy is kept on your device.</li>
+      <li><b>Questions and answers.</b> These are processed by the AI model on your device (the built-in model, or Ollama
+        running on your own computer). They are not sent anywhere.</li>
+      <li><b>What Google can see.</b> Google Drive stores the encrypted files, so Google can see how many there are,
+        their sizes and when they were uploaded, but not their contents or names.</li>
+    </ul>
+
+    <h2>Stored on your device</h2>
+    <ul>
+      <li>Your email address and which vault you last opened.</li>
+      <li>An encrypted copy of your vault settings and search index, so the vault can open without internet.</li>
+      <li>Your AI model choices and the downloaded AI models.</li>
+      <li>If you turn on <b>Remember this device</b>, the key that opens your vault is kept in your operating system's
+        secure credential store, so you do not have to type your password on this device. Turn it off at any time.</li>
+    </ul>
+
+    <h2>Other services the app contacts</h2>
+    <ul>
+      <li><b>Google</b>, for sign-in and Google Drive, as described above.</li>
+      <li><b>Hugging Face</b>, once, if you choose to download the built-in AI models. Like any download, this reveals your
+        IP address to Hugging Face. No personal data or documents are sent.</li>
+      <li><b>GitHub</b> hosts this website and the app downloads. GitHub may keep standard server logs, such as IP addresses.
+        The website asks GitHub for the latest version number to show on the download button.</li>
+      <li><b>YouTube</b>, only if you press play on the video on this website. The video uses YouTube's privacy-enhanced mode,
+        and nothing is loaded from YouTube before you press play.</li>
+    </ul>
+    <p>This website sets no cookies of its own.</p>
+
+    <h2>Your control and deleting your data</h2>
+    <ul>
+      <li><b>Delete a document</b> in the app: it is permanently deleted from your Drive (not moved to the bin), and its text
+        is removed from the search index on Drive and on your device.</li>
+      <li><b>Delete everything:</b> delete the "SecureVault AI" folder in your Google Drive, remove it from
+        Drive's bin, and uninstall the app. The developer never had a copy, so nothing else needs deleting.</li>
+      <li><b>Remove the app's access to Google</b> at any time from your
+        <a href="https://myaccount.google.com/permissions">Google Account permissions</a> page. Signing out of the app also
+        forgets the sign-in on that device.</li>
+      <li>If you forget your vault password, no one can recover your documents, including the developer, because no one
+        else ever has it.</li>
+    </ul>
+
+    <h2>Security</h2>
+    <p>Documents are encrypted with AES-256-GCM using keys derived from your vault password. The source code is public on
+      <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub</a>, so anyone can check how it works. It has not yet had
+      an independent security audit. No system is perfectly secure, and you are responsible for keeping your vault password
+      and your Google account safe.</p>
+
+    <h2>Children</h2>
+    <p>SecureVault AI is not directed at children under 13 and does not knowingly collect their data.</p>
+
+    <h2>Changes to this policy</h2>
+    <p>If this policy changes, the new version will be posted on this page with a new effective date. The full history is
+      public in the project's GitHub repository.</p>
+
+    <h2>Contact</h2>
+    <p>Questions about privacy can be raised on the project's
+      <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/issues">GitHub issues page</a>.</p>
+  </article>
+</main>
+
+<footer>
+  <span>SecureVault AI</span>
+  <a href="privacy.html">Privacy policy</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases">All releases</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/blob/main/LICENSE">MIT license</a>
+</footer>
+</body>
+</html>

@@ -170,6 +170,7 @@ h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); letter-spacing: -.05em; margin-bot
 .yt { position: absolute; inset: 0; display: block; overflow: hidden; }
 /* ambient light: soft colour behind the video that follows what is on screen (site.js + ad-ambient.json) */
 .ambient { position: absolute; inset: -70px -90px; z-index: 0; pointer-events: none; filter: blur(70px); opacity: .55; transition: opacity 1s var(--ease); }
+@media (max-width: 720px) { .ambient { inset: -50px -16px; } } /* box must stay inside the 20px page margin, or phones zoom the page out */
 #ad.playing .ambient { opacity: .9; }
 .ambient i { position: absolute; top: 12%; bottom: 12%; width: 44%; border-radius: 50%; transition: background-color .45s linear; }
 .ambient i:nth-child(1) { left: 0; background-color: #f2b8ab; }
@@ -243,3 +244,23 @@ footer a:hover { color: var(--ink); text-decoration: underline; }
 }
 .btn small { font-size: .7em; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; opacity: .65; margin-left: 2px; }
 .final .cta { justify-content: center; }
+
+/* ---------------------------------------------------------------- privacy policy page */
+.policy { max-width: 860px; margin: 48px auto 24px; padding: 48px 56px; }
+.policy h1 { font-size: clamp(2.2rem, 4vw, 3rem); }
+.policy .updated { color: var(--muted); font-size: .9rem; margin: 6px 0 26px; }
+.policy h2 { font-size: 1.4rem; margin: 34px 0 10px; }
+.policy p, .policy li { color: var(--ink-2); }
+.policy p { margin-bottom: 12px; }
+.policy ul { padding-left: 22px; display: flex; flex-direction: column; gap: 8px; margin-bottom: 12px; }
+.policy a { color: var(--sky); text-decoration: underline; text-underline-offset: 2px; }
+.policy table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: .93rem; }
+.policy th, .policy td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); color: var(--ink-2); }
+.policy th { color: var(--ink); font-weight: 600; }
+.policy code { font-size: .86em; background: rgba(255,255,255,.7); border: 1px solid var(--line); border-radius: 6px; padding: 1px 5px; }
+.policy .limited { padding: 14px 18px; border-radius: 12px; background: rgba(255,255,255,.65); border: 1px solid var(--line); }
+@media (max-width: 720px) { .policy { padding: 28px 22px; margin-top: 28px; } .policy table, .policy tbody, .policy tr, .policy td { display: block; } .policy thead { display: none; } .policy td { border: 0; padding: 4px 0; } .policy tr { padding: 10px 0; border-bottom: 1px solid var(--line); } }
+.google-use { margin-top: 28px; padding: 18px 22px; border-radius: 14px; background: rgba(255,255,255,.65); border: 1px solid var(--line); }
+.google-use h3 { font-size: 1.05rem; margin-bottom: 8px; }
+.google-use p { font-size: .93rem; color: var(--ink-2); }
+.fine a { text-decoration: underline; text-underline-offset: 2px; }
