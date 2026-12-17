@@ -54,33 +54,77 @@
       <p class="meta" id="dl-meta">Windows 10 and 11 · 64-bit · about 10 MB</p>
     </div>
 
-    <!-- App preview, drawn in HTML (no screenshot needed) -->
-    <div class="preview glass" aria-hidden="true">
-      <div class="win-bar"><span></span><span></span><span></span><em>SecureVault AI</em></div>
+    <!-- App preview: a working mock-up with sample data that plays a short tour (site.js) -->
+    <div class="preview glass" id="demo" role="region" aria-label="Interactive demo of the app with sample data">
+      <div class="win-bar">
+        <button class="tl close" type="button" aria-label="Close the demo window" title="Close"></button>
+        <button class="tl min" type="button" aria-label="Minimize the demo window" title="Minimize"></button>
+        <button class="tl max" type="button" aria-label="Zoom the demo window" title="Zoom"></button>
+        <em>SecureVault AI</em>
+        <button class="d-replay" type="button" hidden>&#8635; Replay tour</button>
+        <span class="demo-tag">Demo &middot; sample data</span>
+      </div>
       <div class="win-body">
         <aside class="win-side">
-          <b class="on">Ask</b><b>Files</b><b>Profile</b>
+          <button type="button" data-view="ask" class="on">Ask</button>
+          <button type="button" data-view="files">Files</button>
+          <button type="button" data-view="profile">Profile</button>
         </aside>
         <div class="win-main">
-          <div class="dial">
-            <svg viewBox="0 0 240 240">
-              <circle cx="120" cy="120" r="116" class="d-edge"/>
-              <g class="d-ticks" id="ticks"></g>
-              <circle cx="120" cy="120" r="88" class="d-inner"/>
-            </svg>
-            <svg viewBox="0 0 200 220" class="d-lock">
-              <defs><linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a4a52"/><stop offset=".5" stop-color="#2a2a30"/><stop offset="1" stop-color="#151518"/></linearGradient>
-              <linearGradient id="s" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b8b93"/><stop offset=".5" stop-color="#f5f5f7"/><stop offset="1" stop-color="#8b8b93"/></linearGradient></defs>
-              <path class="d-shackle" d="M55 100 V65 a45 45 0 0 1 90 0 V100" fill="none" stroke="url(#s)" stroke-width="16" stroke-linecap="round"/>
-              <rect x="22" y="96" width="156" height="110" rx="24" fill="url(#m)"/>
-              <circle cx="100" cy="146" r="13" fill="#0a0a0c"/><path d="M95 150 L100 170 L105 150 Z" fill="#0a0a0c"/>
-            </svg>
+          <section data-v="ask">
+            <div class="dial">
+              <svg viewBox="0 0 240 240">
+                <circle cx="120" cy="120" r="116" class="d-edge"/>
+                <g class="d-ticks" id="ticks"></g>
+                <circle cx="120" cy="120" r="88" class="d-inner"/>
+              </svg>
+              <svg viewBox="0 0 200 220" class="d-lock">
+                <defs><linearGradient id="m" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#4a4a52"/><stop offset=".5" stop-color="#2a2a30"/><stop offset="1" stop-color="#151518"/></linearGradient>
+                <linearGradient id="s" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#8b8b93"/><stop offset=".5" stop-color="#f5f5f7"/><stop offset="1" stop-color="#8b8b93"/></linearGradient></defs>
+                <path class="d-shackle" d="M55 100 V65 a45 45 0 0 1 90 0 V100" fill="none" stroke="url(#s)" stroke-width="16" stroke-linecap="round"/>
+                <rect x="22" y="96" width="156" height="110" rx="24" fill="url(#m)"/>
+                <circle cx="100" cy="146" r="13" fill="#0a0a0c"/><path d="M95 150 L100 170 L105 150 Z" fill="#0a0a0c"/>
+              </svg>
+            </div>
+            <div class="chat" aria-live="polite"></div>
+            <form class="composer">
+              <input type="text" placeholder="Ask about your documents&hellip;" aria-label="Question for the demo">
+              <button class="d-send" type="submit" aria-label="Send"><svg viewBox="0 0 24 24" width="15" height="15"><path d="M12 19V5M6 11l6-6 6 6" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </form>
+          </section>
+          <section data-v="files" hidden>
+            <div class="f-head"><strong>Your files</strong><button class="d-btn dark d-add" type="button">+ Add documents</button></div>
+            <div class="d-files"></div>
+          </section>
+          <section data-v="profile" hidden>
+            <div class="d-prof">
+              <div class="d-avatar">D</div>
+              <div><strong>Demo user</strong><span>Signed in with Google &middot; demo@example.com</span></div>
+            </div>
+            <label class="d-row"><span>Remember this device</span><input type="checkbox" checked></label>
+            <div class="d-row"><span>Answers from</span><b>Built-in AI &middot; Qwen3 4B</b></div>
+            <div class="d-row"><span>Your files are stored in</span><b>Your Google Drive (encrypted)</b></div>
+            <button class="d-btn d-lockbtn" type="button">Lock vault</button>
+          </section>
+          <div class="d-picker" hidden>
+            <strong>Add documents to the vault</strong>
+            <button class="d-pick" type="button"><i class="d-icon">PDF</i>trip-notes.pdf<small>184 KB</small></button>
+            <div class="d-actions"><button class="d-btn d-cancel" type="button">Cancel</button><button class="d-btn dark d-open" type="button">Open</button></div>
           </div>
-          <div class="bubble me">Where does the team meet on Friday?</div>
-          <div class="bubble ai"><small>Vault</small>At the old lighthouse, 7 pm. Bring the blue map.
-            <span class="src">trip-notes.pdf · relevance 0.82</span></div>
+          <div class="d-task" hidden>
+            <b>Adding to your vault</b><span class="d-tfile">trip-notes.pdf</span><span class="d-step"></span><div class="d-bar"><i></i></div>
+          </div>
+          <div class="d-viewer" hidden>
+            <div class="d-vhead"><strong>trip-notes.pdf</strong><span class="d-pill">decrypted on this device</span><button class="d-btn d-vclose" type="button">Close</button></div>
+            <pre></pre>
+          </div>
         </div>
       </div>
+      <div class="d-closed" hidden>
+        <p>SecureVault AI is closed.</p>
+        <button class="d-btn dark d-reopen" type="button">Open it again</button>
+      </div>
+      <svg class="cursor" viewBox="0 0 24 24" aria-hidden="true" hidden><path d="M5 3l14 8-6.5 1.5L9 19z" fill="#0b1220" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/></svg>
     </div>
   </section>
 
