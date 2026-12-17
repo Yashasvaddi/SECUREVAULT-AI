@@ -253,7 +253,8 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
   flex: none; color: var(--ink-2); background: linear-gradient(180deg, #ffffff, #e8eef7); border: 1px solid var(--line);
   clip-path: polygon(0 0, 70% 0, 100% 22%, 100% 100%, 0 100%); }
 .icon.pdf { color: #d93025; } .icon.docx { color: #1a5fd0; } .icon.text { color: #0f8a6b; }
-.file .name { font-weight: 600; overflow-wrap: anywhere; line-height: 1.3; font-size: .92rem; }
+.file-info { min-width: 0; }
+.file .name { font-weight: 600; line-height: 1.3; font-size: .92rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .file .meta { font-size: .76rem; color: var(--muted); margin-top: 2px; }
 .tag { font-size: .68rem; font-weight: 600; padding: 3px 9px; border-radius: 999px; align-self: flex-start; border: 1px solid; display: inline-flex; gap: 6px; align-items: center; }
 .tag::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }

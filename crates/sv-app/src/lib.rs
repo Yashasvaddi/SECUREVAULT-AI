@@ -68,13 +68,21 @@ fn endpoints(app: &AppHandle) -> Res<Endpoints> {
     Ok(ep)
 }
 
-/// "builtin" or "ollama"; `None` until the user picks one on this device.
-fn ai_mode(app: &AppHandle) -> Res<Option<String>> {
+/// This device's AI settings (ai.json): `mode` ("builtin" or "ollama", absent until the user
+/// picks one) and `models`, the chat model last chosen in each mode.
+fn ai_settings(app: &AppHandle) -> Res<Value> {
     let f = data_dir(app)?.join("ai.json");
     Ok(std::fs::read(f)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-        .and_then(|v| v["mode"].as_str().map(str::to_string)))
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({})))
+}
+
+fn save_ai_settings(app: &AppHandle, v: &Value) -> Res<()> {
+    let dir = data_dir(app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    std::fs::write(dir.join("ai.json"), v.to_string()).map_err(|e| e.to_string())
 }
 
 /// Large and re-downloadable, so local (not roaming) app data.
@@ -466,6 +474,8 @@ fn models() -> Res<Vec<String>> {
 struct AiStatus {
     /// "builtin", "ollama", or null before the user chose.
     mode: Option<String>,
+    /// The chat model last chosen in this mode, if any.
+    model: Option<String>,
     embed: bool,
     chat: bool,
     /// Bytes still to download for both models.
@@ -492,11 +502,45 @@ fn set_ai_mode(app: AppHandle, mode: String) -> Res<()> {
     if mode != "builtin" && mode != "ollama" {
         return Err("unknown AI mode".into());
     }
-    let dir = data_dir(&app)?;
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    std::fs::write(dir.join("ai.json"), json!({ "mode": mode }).to_string())
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let mut v = ai_settings(&app)?;
+    v["mode"] = json!(mode);
+    save_ai_settings(&app, &v)
+}
+
+/// Remember `model` as the chat model of the current mode.
+#[tauri::command(async)]
+fn set_ai_model(app: AppHandle, model: String) -> Res<()> {
+    let mut v = ai_settings(&app)?;
+    remember_model(&mut v, &model);
+    save_ai_settings(&app, &v)
+}
+
+fn remember_model(v: &mut Value, model: &str) {
+    let mode = v["mode"].as_str().unwrap_or("builtin").to_string();
+    if !v["models"].is_object() {
+        v["models"] = json!({});
+    }
+    v["models"][mode] = json!(model);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_mode_remembers_its_own_model() {
+        let mut v = json!({"mode": "builtin"});
+        remember_model(&mut v, "builtin");
+        v["mode"] = json!("ollama");
+        remember_model(&mut v, "gemma3:4b");
+        assert_eq!(
+            v["models"],
+            json!({"builtin": "builtin", "ollama": "gemma3:4b"})
+        );
+        let mut old = json!({"mode": "ollama", "models": "junk"}); // a bad file is repaired
+        remember_model(&mut old, "qwen3:4b");
+        assert_eq!(old["models"], json!({"ollama": "qwen3:4b"}));
+    }
 }
 
 #[tauri::command(async)]
@@ -509,8 +553,15 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
         .filter(|(ok, _)| !ok)
         .map(|(_, n)| n)
         .sum();
+    let settings = ai_settings(&app)?;
+    let mode = settings["mode"].as_str().map(str::to_string);
+    let model = mode
+        .as_deref()
+        .and_then(|m| settings["models"][m].as_str())
+        .map(str::to_string);
     Ok(AiStatus {
-        mode: ai_mode(&app)?,
+        mode,
+        model,
         embed,
         chat,
         missing,
@@ -556,18 +607,27 @@ fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
     Ok(())
 }
 
-/// Load the downloaded built-in models (search, and `model` when it is a built-in one) ahead
-/// of the first question.
+/// Get `model` ready ahead of the first question: load the search model and `model`, and free
+/// the GPU of the other engine's chat model (both at once overflow a 6 GB GPU into shared
+/// memory, and every answer slows down several times).
 #[tauri::command(async)]
 fn ai_warm(app: AppHandle, model: String) -> Res<()> {
     let dir = models_dir(&app)?;
-    for (m, embedding) in [
-        (Some(local_ai::EMBED), true),
-        (local_ai::chat_model(&model), false),
-    ] {
+    let builtin = local_ai::chat_model(&model);
+    let ollama = sv_client::rag::Ollama::new(sv_client::rag::DEFAULT_OLLAMA).ok();
+    if builtin.is_some() {
+        // Ollama may not be running (or exist, on phones): nothing to free then.
+        let _ = ollama.as_ref().map(|o| o.unload_chat());
+    } else {
+        local_ai::unload_chat(&dir).map_err(|e| e.to_string())?;
+    }
+    for (m, embedding) in [(Some(local_ai::EMBED), true), (builtin, false)] {
         if let Some(m) = m.filter(|m| local_ai::ready(&dir, m)) {
             local_ai::warm(&local_ai::path(&dir, &m), embedding).map_err(|e| e.to_string())?;
         }
+    }
+    if let Some(o) = ollama.filter(|_| builtin.is_none() && !model.is_empty()) {
+        o.warm(&model).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -623,6 +683,7 @@ pub fn run() {
             models,
             ai_status,
             set_ai_mode,
+            set_ai_model,
             ai_download,
             ai_warm
         ])

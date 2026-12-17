@@ -321,6 +321,8 @@ async function loadModels() {
   // Ollama mode, Ollama's. Answers need a downloaded built-in model or an Ollama chat model.
   const ready = ai.builtin.filter((m) => m.ready);
   const canEmbed = ai.embed || (mode === "ollama" && ollamaEmbed);
+  // Search itself works in either mode with either copy (the app falls back to Ollama's).
+  const canSearch = ai.embed || ollamaEmbed;
   const canAnswer = chat.length > 0 || (mode === "builtin" && ready.length > 0);
   const searchOnly = { id: "search", label: "Search model", size: 0 };
   const size = (m) => fmtGB(m.size + (ai.embed ? 0 : ai.embed_size));
@@ -350,10 +352,9 @@ async function loadModels() {
   $("ai-text").textContent = banner;
   $("ai-pick").replaceChildren(...picks.map((m) =>
     button(`${m.id === "search" ? "Search model only" : modelName(m)} · ${size(m)}`, "primary", (b) => downloadModel(m, b))));
-  for (const id of ["add", "add2"]) $(id).disabled = offline || !canEmbed;
+  for (const id of ["add", "add2"]) $(id).disabled = offline || !canSearch;
 
   const sel = $("model");
-  const keep = sel.value;
   sel.replaceChildren();
   if (mode === "builtin") {
     // Downloaded built-in models; before any is, the default (asking then says to set it up).
@@ -364,16 +365,22 @@ async function loadModels() {
   }
   for (const n of chat) { const o = el("option", "", "Ollama · " + n); o.value = n; sel.append(o); }
   if (!sel.options.length) { const o = el("option", "", "No Ollama models"); o.value = ""; o.disabled = true; sel.append(o); }
-  if ([...sel.options].some((o) => o.value === keep)) sel.value = keep;
+  // The model last chosen in this mode; else built-in mode starts on its own model.
+  const pickable = (v) => v && [...sel.options].some((o) => o.value === v && !o.disabled);
+  const pick = [ai.model, mode === "builtin" ? ready[0]?.id : null].find(pickable);
+  if (pick) sel.value = pick;
   sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
   renderPhoneModels(phone && mode === "builtin" && !offline ? ai : null);
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
-  if (canEmbed && canAnswer) warm();
+  if (canSearch && canAnswer) warm();
 }
 // Load the models in the background, so the first question does not wait for them.
 function warm() { invoke("ai_warm", { model: $("model").value }).catch(() => {}); }
-$("model").addEventListener("change", warm);
+$("model").addEventListener("change", () => {
+  invoke("set_ai_model", { model: $("model").value }).catch(() => {});
+  warm();
+});
 
 // Profile: optional extra built-in models (phones: Qwen3 0.6B, faster but less accurate).
 const modelName = (m) => m.label + (m.id === "builtin-fast" ? " · fast" : phone ? " · better answers" : "");
@@ -467,10 +474,12 @@ function renderFiles(list) {
     const card = el("div", "card file");
     const top = el("div", "file-top");
     top.append(el("div", `icon ${d.kind}`, d.kind === "other" ? "FILE" : d.kind.toUpperCase()));
-    const info = el("div");
-    info.append(el("div", "name", d.name), el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleString()}`));
+    const info = el("div", "file-info");
+    const name = el("div", "name", d.name);
+    name.title = d.name; // long names are cut with "…" on the card
+    info.append(name, el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleString()}`));
     top.append(info);
-    const tag = el("span", `tag ${d.chunks ? "yes" : "no"}`, d.chunks ? `searchable · ${d.chunks} chunks` : "stored only");
+    const tag = el("span", `tag ${d.chunks ? "yes" : "no"}`, d.chunks ? `searchable · ${d.chunks} chunk${d.chunks === 1 ? "" : "s"}` : "stored only");
     const acts = el("div", "row");
     if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
     acts.append(button("Save", "", (b) => run(b, "…", async () => {

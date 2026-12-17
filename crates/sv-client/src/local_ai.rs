@@ -254,6 +254,17 @@ fn model(file: &Path) -> Result<(Arc<LlamaModel>, bool)> {
     Ok(m)
 }
 
+/// Drop the built-in chat models from memory (and the GPU), e.g. when answers move to Ollama:
+/// both on one GPU spill into shared memory and slow each other down. The search model stays.
+/// A question already running keeps its own reference and finishes.
+pub fn unload_chat(dir: &Path) -> Result<()> {
+    let mut cache = cache()?;
+    for (_, m) in CHAT_MODELS {
+        cache.remove(&path(dir, m));
+    }
+    Ok(())
+}
+
 /// The GPU could not start `file` (too little video memory, or a broken Vulkan driver):
 /// drop the GPU copy and use a CPU-only copy from now on.
 fn cpu_model(file: &Path) -> Result<Arc<LlamaModel>> {

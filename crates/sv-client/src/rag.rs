@@ -15,6 +15,9 @@ pub const TOP_K: usize = 5;
 pub const EMBED_MODEL: &str = "nomic-embed-text";
 pub const DEFAULT_CHAT_MODEL: &str = "gemma3:4b";
 pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
+/// How long Ollama keeps the chat model loaded after a question (its default is 5 minutes,
+/// after which the next answer waits 10-30 s for a reload).
+pub const KEEP_ALIVE: &str = "30m";
 pub(crate) const SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'.";
 
 /// Split text into overlapping word windows.
@@ -136,6 +139,7 @@ impl Ollama {
         let body = json!({
             "model": model,
             "stream": false,
+            "keep_alive": KEEP_ALIVE,
             "options": {"temperature": 0.1},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
@@ -154,6 +158,41 @@ impl Ollama {
             .body_mut()
             .read_json()?;
         Ok(r.message.content)
+    }
+
+    /// Load `model` now (an empty request), so the first question does not wait for it.
+    pub fn warm(&self, model: &str) -> Result<()> {
+        self.generate(json!({"model": model, "keep_alive": KEEP_ALIVE}))
+    }
+
+    /// Unload every chat model Ollama holds (its search model stays), freeing the GPU for the
+    /// built-in AI.
+    pub fn unload_chat(&self) -> Result<()> {
+        #[derive(Deserialize)]
+        struct M {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct R {
+            models: Vec<M>,
+        }
+        let r: R = self
+            .agent
+            .get(format!("{}/api/ps", self.base))
+            .call()?
+            .body_mut()
+            .read_json()?;
+        for m in r.models.iter().filter(|m| !m.name.contains("embed")) {
+            self.generate(json!({"model": m.name, "keep_alive": 0}))?;
+        }
+        Ok(())
+    }
+
+    fn generate(&self, body: serde_json::Value) -> Result<()> {
+        self.agent
+            .post(format!("{}/api/generate", self.base))
+            .send_json(body)?;
+        Ok(())
     }
 
     pub fn models(&self) -> Result<Vec<String>> {
