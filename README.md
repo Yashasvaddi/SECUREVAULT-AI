@@ -92,8 +92,6 @@ Locally, `build.cmd tauri build` makes the same installer in
 
 ## Known limits
 
-- Users must be listed as test users on the Google OAuth consent screen until the app is
-  published.
 - Two devices adding documents at the same moment can drop one index record (Drive has no
   compare-and-swap).
 - The app needs `vulkan-1.dll`, which ships with GPU drivers.
