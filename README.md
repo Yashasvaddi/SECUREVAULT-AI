@@ -98,6 +98,15 @@ Locally, `build.cmd tauri build` makes the same installer in
   compare-and-swap).
 - The app needs `vulkan-1.dll`, which ships with GPU drivers.
 
+## Contributing and contact
+
+SecureVault AI is open source, and contributions are welcome.
+
+- **Bugs and feature ideas:** [open an issue](https://github.com/Yashasvaddi/SECUREVAULT-AI/issues/new). Please don't attach private documents.
+- **Code:** fork the repository and open a pull request. See [Build, run, test](#build-run-test) for the checks it should pass.
+- **Security problems:** please email [yashas.vaddi12@gmail.com](mailto:yashas.vaddi12@gmail.com) instead of opening a public issue.
+- **Anything else:** see the [contact page](https://securevaultai.yashasvaddi.me/contact.html) or [LinkedIn](https://www.linkedin.com/in/yashasvaddi/).
+
 ## License
 
 [MIT](LICENSE). The AI models the app downloads at first use (Qwen3, nomic-embed-text) come with their own licenses (Apache-2.0).
