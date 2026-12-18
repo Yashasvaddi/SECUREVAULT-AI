@@ -32,6 +32,12 @@ choose **More info**, then **Run anyway**. See the [code signing policy](https:/
   fallback). On first use it downloads Qwen3-4B-Instruct-2507 Q4_K_M (answers) and
   nomic-embed-text v1.5 Q8_0 (search), 2.6 GB in total, pinned by SHA-256. **Ollama:** uses
   the models already installed in a local Ollama (`nomic-embed-text` plus any chat model).
+- **Images (optional):** an Images section for photos and scans (JPEG, PNG, WebP, GIF,
+  BMP), encrypted like documents, with a preview kept inside the encrypted index. Nothing is
+  downloaded until the user turns the image vault on. That fetches LAION CLIP ViT-B/32
+  (303 MB, MIT; converted by [`tools/clip_models.py`](tools/clip_models.py), pinned by
+  SHA-256), which runs in pure Rust ([tract](https://github.com/sonos/tract)), so pictures can
+  be found by describing them as well as by name.
 
 ## Layout
 
@@ -107,4 +113,4 @@ SecureVault AI is open source, and contributions are welcome.
 
 ## License
 
-[MIT](LICENSE). The AI models the app downloads at first use (Qwen3, nomic-embed-text) come with their own licenses (Apache-2.0).
+[MIT](LICENSE). The AI models the app downloads at first use come with their own licenses: Qwen3 and nomic-embed-text (Apache-2.0), and, if the image vault is turned on, LAION CLIP ViT-B/32 (MIT).

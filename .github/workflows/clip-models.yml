@@ -1,0 +1,49 @@
+# Builds the image-vault model files from LAION's published weights and attaches them to the
+# release of the pushed tag (clip-models-*). The app pins their SHA-256 (local_ai.rs), so the job
+# fails rather than publish files that differ from what was tested.
+name: clip-models
+
+on:
+  push:
+    tags: ["clip-models-*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Convert
+        run: |
+          pip install onnx==1.24.0 numpy==2.5.5 protobuf==7.36.2
+          curl -fsSL -o model.onnx https://huggingface.co/onnx-community/CLIP-ViT-B-32-laion2B-s34B-b79K-ONNX/resolve/de693d0c5a5b263ae94ece9bf751e0cda14305d8/onnx/model.onnx
+          python tools/clip_models.py model.onnx out
+          cd out && sha256sum -c - <<'EOF'
+          ea633d2e1bff2bf647d5e4a04b5fce8a157e98e7caf4a6198fd5377d16d1ae6a  laion-clip-vit-b32-image.onnx
+          7eb929409af9c47468ae846400cce3f6c6e8a649f4735ff6f1c3a8b6d4f7c3ec  laion-clip-vit-b32-text.onnx
+          EOF
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'EOF'
+          Model files for the optional image vault (Images → "turn on the image vault"). The app downloads them only when the user turns it on, and checks each one against a pinned SHA-256.
+
+          **Model:** [laion/CLIP-ViT-B-32-laion2B-s34B-b79K](https://huggingface.co/laion/CLIP-ViT-B-32-laion2B-s34B-b79K), MIT licence, by LAION, from the ONNX export [onnx-community/CLIP-ViT-B-32-laion2B-s34B-b79K-ONNX](https://huggingface.co/onnx-community/CLIP-ViT-B-32-laion2B-s34B-b79K-ONNX).
+
+          **Changes:** split into image and text halves, weights stored as float16 (the maths stays float32), and fixed input shapes. Built by this release's workflow with [`tools/clip_models.py`](https://github.com/${{ github.repository }}/blob/${{ github.ref_name }}/tools/clip_models.py).
+
+          This is not an app release: download the app from the latest `v*` release.
+          EOF
+          gh release create "${{ github.ref_name }}" --latest=false \
+            --title "Image search models (LAION CLIP ViT-B/32)" --notes-file notes.md \
+            out/laion-clip-vit-b32-image.onnx out/laion-clip-vit-b32-text.onnx

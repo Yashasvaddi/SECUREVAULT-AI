@@ -72,6 +72,34 @@ pub const PHONE_FAST: ModelFile = ModelFile {
     sha256: "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
 };
 
+/// Optional image search: LAION CLIP ViT-B/32 (laion2B-s34B-b79K, MIT), split into an image and a
+/// text half with fp16 weights by `tools/clip_models.py` and run with tract (pure Rust).
+pub const CLIP_IMAGE: ModelFile = ModelFile {
+    label: "LAION CLIP (images)",
+    file: "laion-clip-vit-b32-image.onnx",
+    url: "https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/download/clip-models-1/laion-clip-vit-b32-image.onnx",
+    size: 176_010_373,
+    sha256: "ea633d2e1bff2bf647d5e4a04b5fce8a157e98e7caf4a6198fd5377d16d1ae6a",
+};
+pub const CLIP_TEXT: ModelFile = ModelFile {
+    label: "LAION CLIP (search text)",
+    file: "laion-clip-vit-b32-text.onnx",
+    url: "https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/download/clip-models-1/laion-clip-vit-b32-text.onnx",
+    size: 127_220_659,
+    sha256: "7eb929409af9c47468ae846400cce3f6c6e8a649f4735ff6f1c3a8b6d4f7c3ec",
+};
+pub const CLIP_TOKENIZER: ModelFile = ModelFile {
+    label: "LAION CLIP (tokenizer)",
+    file: "tokenizer.json",
+    url: "https://huggingface.co/onnx-community/CLIP-ViT-B-32-laion2B-s34B-b79K-ONNX/resolve/de693d0c5a5b263ae94ece9bf751e0cda14305d8/tokenizer.json",
+    size: 3_642_073,
+    sha256: "6d9109cc838977f3ca94a379eec36aecc7c807e1785cd729660ca2fc0171fb35",
+};
+/// Everything image search downloads, once, when the user turns it on.
+pub const CLIP: [ModelFile; 3] = [CLIP_IMAGE, CLIP_TEXT, CLIP_TOKENIZER];
+/// Name stored in index records for image vectors.
+pub const IMAGE_MODEL: &str = "laion-clip-vit-b32";
+
 /// Name stored in index records for vectors made by `EMBED`.
 pub const EMBED_MODEL: &str = "nomic-embed-text-v1.5";
 /// Chat model name the UI sends for the built-in model (anything else is an Ollama model).
@@ -416,9 +444,176 @@ fn strip_think(answer: &str) -> &str {
     }
 }
 
+// ---------------------------------------------------------------- images
+
+const PX: u32 = 224;
+// CLIPImageProcessor settings: shortest side to 224 (bicubic), centre crop 224×224, then these.
+const MEAN: [f32; 3] = [0.481_454_66, 0.457_827_5, 0.408_210_73];
+const STD: [f32; 3] = [0.268_629_54, 0.261_302_6, 0.275_777_1];
+const THUMB: u32 = 320;
+/// CLIP's text length; queries are padded with the end token (`tools/clip_models.py` fixes it).
+const TOKENS: usize = 77;
+const END: i64 = 49407;
+
+/// Decode a JPEG, PNG, WebP, GIF or BMP, upright (phone photos carry an EXIF rotation).
+pub fn decode_image(data: &[u8]) -> Result<image::DynamicImage> {
+    use image::ImageDecoder;
+    let bad = |_| Error("not a readable image (JPEG, PNG, WebP, GIF or BMP)".into());
+    let mut dec = image::ImageReader::new(std::io::Cursor::new(data))
+        .with_guessed_format()?
+        .into_decoder()
+        .map_err(bad)?;
+    let turn = dec
+        .orientation()
+        .unwrap_or(image::metadata::Orientation::NoTransforms);
+    let mut img = image::DynamicImage::from_decoder(dec).map_err(bad)?;
+    img.apply_orientation(turn);
+    Ok(img)
+}
+
+/// A small JPEG for the gallery (kept inside the encrypted index record).
+pub fn thumbnail(img: &image::DynamicImage) -> Result<Vec<u8>> {
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80)
+        .encode_image(&img.thumbnail(THUMB, THUMB).to_rgb8())
+        .map_err(|e| Error(format!("could not make a thumbnail: {e}")))?;
+    Ok(out)
+}
+
+type Plan = tract_onnx::prelude::TypedRunnableModel;
+
+/// The loaded CLIP halves, kept for the life of the process like the llama.cpp models.
+fn plan(file: &Path) -> Result<Arc<Plan>> {
+    use tract_onnx::prelude::*;
+    static M: OnceLock<Mutex<HashMap<PathBuf, Arc<Plan>>>> = OnceLock::new();
+    let mut m = M
+        .get_or_init(Mutex::default)
+        .lock()
+        .map_err(|_| Error("internal error: image model lock poisoned".into()))?;
+    if let Some(p) = m.get(file) {
+        return Ok(p.clone());
+    }
+    if !file.is_file() {
+        return err("image search is not set up yet: turn it on in Images");
+    }
+    let mut g = tract_onnx::onnx().model_for_path(file).map_err(ai_err)?;
+    if file.ends_with(CLIP_TEXT.file) {
+        for i in 0..2 {
+            g = g
+                .with_input_fact(i, i64::fact([1, TOKENS]).into())
+                .map_err(ai_err)?;
+        }
+    }
+    let p = g
+        .into_optimized()
+        .and_then(|g| g.into_runnable())
+        .map_err(|e| Error(format!("could not load the image model: {e}")))?;
+    m.insert(file.to_path_buf(), p.clone());
+    Ok(p)
+}
+
+fn run(
+    file: &Path,
+    inputs: tract_onnx::prelude::TVec<tract_onnx::prelude::TValue>,
+) -> Result<Vec<f32>> {
+    let out = plan(file)?.run(inputs).map_err(ai_err)?;
+    let v = out[0].to_plain_array_view::<f32>().map_err(ai_err)?;
+    Ok(unit(v.iter().copied().collect()))
+}
+
+/// The image's CLIP vector (512 numbers), L2-normalised. `dir` holds the `CLIP` files.
+pub fn embed_image(dir: &Path, img: &image::DynamicImage) -> Result<Vec<f32>> {
+    use tract_onnx::prelude::*;
+    let img = img.to_rgb8();
+    let (w, h) = img.dimensions();
+    let s = PX as f32 / w.min(h).max(1) as f32;
+    let (nw, nh) = (
+        ((w as f32 * s).round() as u32).max(PX),
+        ((h as f32 * s).round() as u32).max(PX),
+    );
+    let r = image::imageops::resize(&img, nw, nh, image::imageops::FilterType::CatmullRom);
+    let c = image::imageops::crop_imm(&r, (nw - PX) / 2, (nh - PX) / 2, PX, PX).to_image();
+    let n = (PX * PX) as usize;
+    let mut px = vec![0f32; 3 * n];
+    for (x, y, p) in c.enumerate_pixels() {
+        for k in 0..3 {
+            px[k * n + (y * PX + x) as usize] = (f32::from(p[k]) / 255.0 - MEAN[k]) / STD[k];
+        }
+    }
+    let input = tract_ndarray::Array4::from_shape_vec((1, 3, PX as usize, PX as usize), px)
+        .map_err(ai_err)?
+        .into_tensor();
+    run(&path(dir, &CLIP_IMAGE), tvec!(input.into()))
+}
+
+/// A search text's CLIP vector, comparable with `embed_image`'s.
+pub fn embed_image_query(dir: &Path, text: &str) -> Result<Vec<f32>> {
+    use tract_onnx::prelude::*;
+    static T: OnceLock<std::result::Result<tokenizers::Tokenizer, String>> = OnceLock::new();
+    let file = path(dir, &CLIP_TOKENIZER);
+    if !ready(dir, &CLIP_TOKENIZER) {
+        return err("image search is not set up yet: turn it on in Images");
+    }
+    let tok = T
+        .get_or_init(|| tokenizers::Tokenizer::from_file(&file).map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(ai_err)?;
+    let enc = tok.encode(text, true).map_err(ai_err)?;
+    let mut ids: Vec<i64> = enc.get_ids().iter().map(|&i| i64::from(i)).collect();
+    if ids.len() > TOKENS {
+        ids.truncate(TOKENS - 1); // long queries: keep the start, end it properly
+        ids.push(END);
+    }
+    let real = ids.len();
+    ids.resize(TOKENS, END);
+    let ids = tract_ndarray::Array2::from_shape_vec((1, TOKENS), ids).map_err(ai_err)?;
+    let mask = tract_ndarray::Array2::from_shape_fn((1, TOKENS), |(_, j)| i64::from(j < real));
+    run(
+        &path(dir, &CLIP_TEXT),
+        tvec!(ids.into_tensor().into(), mask.into_tensor().into()),
+    )
+}
+
+fn unit(v: Vec<f32>) -> Vec<f32> {
+    let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-12);
+    v.into_iter().map(|x| x / norm).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn images_decode_and_thumbnail() {
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(800, 400, image::Rgb([200, 30, 30]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let img = decode_image(&png).unwrap();
+        let t = decode_image(&thumbnail(&img).unwrap()).unwrap();
+        assert_eq!((t.width(), t.height()), (320, 160));
+        assert!(decode_image(b"not an image").is_err());
+    }
+
+    /// Needs the image-search files: `SV_MODELS=<models dir> cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn clip_finds_the_right_picture() {
+        let dir = PathBuf::from(std::env::var("SV_MODELS").expect("SV_MODELS"));
+        let solid = |c| {
+            image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(300, 200, image::Rgb(c)))
+        };
+        let (red, blue) = (
+            embed_image(&dir, &solid([220, 20, 20])).unwrap(),
+            embed_image(&dir, &solid([20, 20, 220])).unwrap(),
+        );
+        assert_eq!(red.len(), 512);
+        let q = embed_image_query(&dir, "a plain red square").unwrap();
+        let dot = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
+        assert!(dot(&q, &red) > dot(&q, &blue));
+        let long = "word ".repeat(200);
+        assert_eq!(embed_image_query(&dir, &long).unwrap().len(), 512);
+    }
 
     #[test]
     fn checksum_and_ready() {
@@ -463,9 +658,11 @@ mod tests {
 
     #[test]
     fn pins_look_right() {
-        for m in [EMBED, CHAT, PHONE_CHAT, PHONE_FAST] {
+        let ours = "https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/download/";
+        for m in [EMBED, CHAT, PHONE_CHAT, PHONE_FAST].iter().chain(&CLIP) {
             assert_eq!(m.sha256.len(), 64);
-            assert!(m.url.ends_with(m.file) && m.url.starts_with("https://huggingface.co/"));
+            assert!(m.url.ends_with(m.file));
+            assert!(m.url.starts_with("https://huggingface.co/") || m.url.starts_with(ours));
         }
     }
 }

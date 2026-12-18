@@ -305,6 +305,7 @@ document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b
 $("logout").onclick = async () => {
   await run($("logout"), "…", () => invoke("logout"));
   $("chat").replaceChildren(agentMsg("Ready. Ask about any document you have uploaded."));
+  imgHits = null; $("form-img-search").q.value = "";
   switchView("chat");
   await boot();
 };
@@ -361,6 +362,7 @@ async function loadModels() {
   $("ai-pick").replaceChildren(...picks.map((m) =>
     button(`${m.id === "search" ? "Search model only" : modelName(m)} · ${size(m)}`, "primary", (b) => downloadModel(m, b))));
   for (const id of ["add", "add2"]) $(id).disabled = offline || !canSearch;
+  imageSetup(ai);
 
   const sel = $("model");
   sel.replaceChildren();
@@ -413,12 +415,12 @@ function renderPhoneModels(ai) {
 }
 
 // ---------------------------------------------------------------- upload
-async function addFiles(btn) {
+async function addFiles(btn, images = false) {
   // The button stays usable: another batch can be added while this one uploads.
   await run(null, "", async () => {
     let results;
     const t = startTask("upload");
-    try { results = await invoke("add_files", { task: t.id }); } finally { endTask(t); }
+    try { results = await invoke("add_files", { task: t.id, images }); } finally { endTask(t); }
     if (!results.length && !t.cancelled) return;
     const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.name}${r.message ? ": " + r.message : ": encrypted, embedded and uploaded"}`);
     if (t.cancelled) lines.push("Upload cancelled: the remaining files were not added.");
@@ -428,6 +430,7 @@ async function addFiles(btn) {
 }
 $("add").onclick = () => addFiles($("add"));
 $("add2").onclick = () => addFiles($("add2"));
+$("add-img").onclick = () => addFiles($("add-img"), true);
 $("form-profile").addEventListener("submit", (e) => {
   e.preventDefault();
   run(e.submitter, "Encrypting…", async () => { await saveProfile(e.target); say("Details saved (encrypted).", true); });
@@ -472,8 +475,11 @@ $("form-setup").addEventListener("submit", (e) => {
 $("refresh").onclick = () => run($("refresh"), "…", async () => renderFiles(await invoke("refresh")));
 
 // ---------------------------------------------------------------- files
-function renderFiles(list) {
-  docs = list;
+function renderFiles(all) {
+  docs = all;
+  renderImages();
+  if (imgHits) searchImages(); // added or deleted images: rerun the search shown
+  const list = all.filter((d) => d.kind !== "image");
   const box = $("files");
   box.replaceChildren();
   $("count").textContent = `${list.length} file${list.length === 1 ? "" : "s"}`;
@@ -490,23 +496,89 @@ function renderFiles(list) {
     const tag = el("span", `tag ${d.chunks ? "yes" : "no"}`, d.chunks ? `searchable · ${d.chunks} chunk${d.chunks === 1 ? "" : "s"}` : "stored only");
     const acts = el("div", "row");
     if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
-    acts.append(button("Save", "", (b) => run(b, "…", async () => {
-      let saved;
-      const t = startTask("read", d.name); // shown once the save dialog is answered
-      try { saved = await invoke("save_as", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
-      if (saved && !t.cancelled) say(`Saved ${d.name} (decrypted).`, true);
-    })));
-    acts.append(button("Delete", "danger", (b) => {
-      if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and its text and embeddings are erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
-      return run(b, "Erasing…", async () => {
-        const t = startTask("delete", d.name, true);
-        try { await invoke("delete", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
-        renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
-    }));
+    acts.append(...saveDelete(d));
     card.append(top, tag, acts);
     box.append(card);
   }
 }
+// Save (decrypted copy) and Delete, for documents and images alike.
+function saveDelete(d) {
+  return [button("Save", "", (b) => run(b, "…", async () => {
+    let saved;
+    const t = startTask("read", d.name); // shown once the save dialog is answered
+    try { saved = await invoke("save_as", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
+    if (saved && !t.cancelled) say(`Saved ${d.name} (decrypted).`, true);
+  })),
+  button("Delete", "danger", (b) => {
+    const what = d.kind === "image" ? "its preview and search data are" : "its text and embeddings are";
+    if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and ${what} erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
+    return run(b, "Erasing…", async () => {
+      const t = startTask("delete", d.name, true);
+      try { await invoke("delete", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
+      renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
+  })];
+}
+
+// ---------------------------------------------------------------- images
+// Optional: the opt-in card shows until the user turns image search on (that downloads LAION
+// CLIP). Images added before that, or from Files, are stored and shown, found by name only.
+let imagesOn = false;
+let imgHits = null; // doc ids of the current search, best first; null shows every image
+function imageSetup(ai) {
+  imagesOn = ai.images;
+  $("img-size").textContent = fmtGB(ai.images_missing);
+  $("img-optin").hidden = imagesOn;
+  $("add-img").hidden = !imagesOn;
+  $("add-img").disabled = offline;
+  $("img-enable").disabled = offline;
+  renderImages();
+}
+$("img-enable").onclick = () => run($("img-enable"), "Downloading…", async () => {
+  const t = startTask("setup", "", true);
+  try { await invoke("ai_download", { model: "images", task: t.id }); } finally { endTask(t); }
+  say("Image vault is on. Add images, then search them by name or by what they show.", true);
+  await loadModels();
+  renderImages();
+});
+function renderImages() {
+  const images = docs.filter((d) => d.kind === "image");
+  $("img-count").textContent = `${images.length} image${images.length === 1 ? "" : "s"}`;
+  document.querySelectorAll(".img-on").forEach((e) => (e.hidden = !imagesOn && !images.length));
+  const byId = new Map(images.map((d) => [d.doc_id, d]));
+  const shown = imgHits ? imgHits.map((id) => byId.get(id)).filter(Boolean) : images;
+  const box = $("gallery");
+  box.replaceChildren();
+  if (!shown.length) {
+    const msg = imgHits ? "No images match. Try other words." : imagesOn ? "No images yet. Add photos or scans: JPEG, PNG, WebP, GIF or BMP." : "";
+    if (msg) box.append(el("div", "empty", msg));
+    return;
+  }
+  for (const d of shown) {
+    const card = el("div", "shot");
+    const pic = el("button", "pic"); pic.type = "button"; pic.title = `Open ${d.name}`;
+    if (d.thumb) { const im = el("img"); im.alt = d.name; im.src = `data:image/jpeg;base64,${d.thumb}`; pic.append(im); }
+    pic.onclick = () => openDoc(d.doc_id, null);
+    const name = el("div", "name", d.name); name.title = d.name;
+    const meta = el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleDateString()}${d.described ? "" : " · found by name only"}`);
+    const acts = el("div", "row");
+    acts.append(...saveDelete(d));
+    card.append(pic, name, meta, acts);
+    box.append(card);
+  }
+}
+let imgQuery = 0;
+async function searchImages() {
+  const q = $("form-img-search").q.value.trim();
+  const mine = ++imgQuery; // a slower, older search must not overwrite a newer one
+  try {
+    const hits = q ? await invoke("search_images", { query: q }) : null;
+    if (mine !== imgQuery) return;
+    imgHits = hits; renderImages();
+  } catch (e) { if (mine === imgQuery) say(String(e)); }
+}
+let imgTimer;
+$("form-img-search").q.addEventListener("input", () => { clearTimeout(imgTimer); imgTimer = setTimeout(searchImages, 350); });
+$("form-img-search").addEventListener("submit", (e) => { e.preventDefault(); clearTimeout(imgTimer); searchImages(); });
 
 let pdfUrl = null;
 async function openDoc(docId, btn) {
@@ -515,8 +587,12 @@ async function openDoc(docId, btn) {
   endTask(t);
   if (!r || t.cancelled) return;
   $("viewer-title").textContent = r.name;
-  const txt = $("viewer-text"), pdf = $("viewer-pdf");
-  if (r.pdf_b64) {
+  const txt = $("viewer-text"), pdf = $("viewer-pdf"), img = $("viewer-img");
+  img.hidden = !r.image_b64;
+  if (r.image_b64) {
+    img.firstElementChild.src = `data:${r.mime};base64,${r.image_b64}`; img.firstElementChild.alt = r.name;
+    txt.hidden = true; pdf.hidden = true;
+  } else if (r.pdf_b64) {
     const bytes = Uint8Array.from(atob(r.pdf_b64), (c) => c.charCodeAt(0));
     pdfUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
     pdf.src = pdfUrl; pdf.hidden = false; txt.hidden = true;
@@ -528,6 +604,7 @@ async function openDoc(docId, btn) {
 function closeViewer() {
   $("viewer").close();
   $("viewer-text").textContent = ""; $("viewer-pdf").src = "about:blank";
+  $("viewer-img").firstElementChild.removeAttribute("src");
   if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
 }
 $("viewer-close").onclick = closeViewer;

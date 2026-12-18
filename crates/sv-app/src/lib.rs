@@ -318,17 +318,30 @@ struct AddOutcome {
 /// takes the vault for itself. ✕ (`cancel`) stops before the next file, and deletes a file
 /// that is uploaded but not listed yet.
 #[tauri::command(async)]
-fn add_files(app: AppHandle, st: State<AppState>, task: u64) -> Res<Vec<AddOutcome>> {
+fn add_files(
+    app: AppHandle,
+    st: State<AppState>,
+    task: u64,
+    images: Option<bool>,
+) -> Res<Vec<AddOutcome>> {
     let task = Task { st: &st, id: task };
-    let dialog = app.dialog().file().set_title("Add documents to the vault");
+    let images = images.unwrap_or(false);
+    let dialog = app.dialog().file().set_title(if images {
+        "Add images to the vault"
+    } else {
+        "Add documents to the vault"
+    });
     // Android's picker filters by MIME type and has no "All files": show everything there.
     #[cfg(desktop)]
-    let dialog = dialog
-        .add_filter(
+    let dialog = if images {
+        dialog.add_filter("Images", &["jpg", "jpeg", "png", "webp", "gif", "bmp"])
+    } else {
+        dialog.add_filter(
             "Documents",
             &["pdf", "docx", "txt", "md", "markdown", "csv"],
         )
-        .add_filter("All files", &["*"]);
+    }
+    .add_filter("All files", &["*"]);
     let Some(picked) = dialog.blocking_pick_files() else {
         return Ok(Vec::new());
     };
@@ -406,6 +419,9 @@ fn view(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<V
     if mime == "application/pdf" {
         return Ok(json!({"name": name, "pdf_b64": Base64::encode_string(&pt)}));
     }
+    if mime.starts_with("image/") {
+        return Ok(json!({"name": name, "mime": mime, "image_b64": Base64::encode_string(&pt)}));
+    }
     let text = sv_client::extract::text(&name, &pt)
         .map_err(|e| e.to_string())?
         .ok_or("no preview for this file type: use Save")?;
@@ -471,6 +487,12 @@ fn ask(st: State<AppState>, question: String, model: String) -> Res<Answer> {
     read_vault(&st, |v| v.ask(&question, &model))
 }
 
+/// Images matching `query` (names, and what they show once image search is on), best first.
+#[tauri::command(async)]
+fn search_images(st: State<AppState>, query: String) -> Res<Vec<String>> {
+    read_vault(&st, |v| v.search_images(&query))
+}
+
 #[tauri::command(async)]
 fn models() -> Res<Vec<String>> {
     sv_client::rag::Ollama::new(sv_client::rag::DEFAULT_OLLAMA)
@@ -494,6 +516,10 @@ struct AiStatus {
     builtin: Vec<BuiltinModel>,
     /// Size of the embedding model, which every built-in setup also downloads.
     embed_size: u64,
+    /// Image search is on: its CLIP files are downloaded (only after the user opts in).
+    images: bool,
+    /// Bytes image search still needs to download.
+    images_missing: u64,
 }
 
 #[derive(Serialize)]
@@ -584,6 +610,12 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
             })
             .collect(),
         embed_size: local_ai::EMBED.size,
+        images: local_ai::CLIP.iter().all(|m| local_ai::ready(&dir, m)),
+        images_missing: local_ai::CLIP
+            .iter()
+            .filter(|m| !local_ai::ready(&dir, m))
+            .map(|m| m.size)
+            .sum(),
     })
 }
 
@@ -592,9 +624,12 @@ fn ai_status(app: AppHandle) -> Res<AiStatus> {
 #[tauri::command(async)]
 fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
     let dir = models_dir(&app)?;
-    // "search": only the search model, for answers from Ollama.
+    // "search": only the search model, for answers from Ollama. "images": image search, which
+    // the user turns on in Images (nothing is downloaded for it before that).
     let mut files = vec![local_ai::EMBED];
-    if model.as_deref() != Some("search") {
+    if model.as_deref() == Some("images") {
+        files = local_ai::CLIP.to_vec();
+    } else if model.as_deref() != Some("search") {
         files.push(
             local_ai::chat_model(model.as_deref().unwrap_or_default())
                 .ok_or("unknown built-in model")?,
@@ -688,6 +723,7 @@ pub fn run() {
             save_as,
             delete,
             ask,
+            search_images,
             models,
             ai_status,
             set_ai_mode,

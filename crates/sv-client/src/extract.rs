@@ -12,6 +12,7 @@ pub enum Kind {
     Text,
     Pdf,
     Docx,
+    Image,
     Other,
 }
 
@@ -21,6 +22,7 @@ impl Kind {
             "txt" | "md" | "markdown" | "csv" => Self::Text,
             "pdf" => Self::Pdf,
             "docx" => Self::Docx,
+            "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => Self::Image,
             _ => Self::Other,
         }
     }
@@ -30,6 +32,7 @@ impl Kind {
             Self::Text => "text",
             Self::Pdf => "pdf",
             Self::Docx => "docx",
+            Self::Image => "image",
             Self::Other => "other",
         }
     }
@@ -48,6 +51,12 @@ pub fn upload_name(link: &str, data: &[u8]) -> String {
         .trim();
     if Kind::of(last) != Kind::Other || has_extension(last) {
         return last.to_string();
+    }
+    if data.starts_with(b"\xFF\xD8\xFF") {
+        return "Photo from phone.jpg".into();
+    }
+    if data.starts_with(b"\x89PNG") {
+        return "Image from phone.png".into();
     }
     let ext = if data.starts_with(b"%PDF-") {
         "pdf"
@@ -98,7 +107,7 @@ pub fn text(name: &str, data: &[u8]) -> Result<Option<String>> {
             .map_err(|_| Error("not valid UTF-8 text".into())),
         Kind::Pdf => pdf(data).map(Some),
         Kind::Docx => docx(data).map(Some),
-        Kind::Other => Ok(None),
+        Kind::Image | Kind::Other => Ok(None),
     }
 }
 
@@ -235,6 +244,10 @@ mod tests {
             n("content://x/raw%3A%2Fstorage%2Fphoto.jpeg", b""),
             "photo.jpeg"
         );
+        assert_eq!(
+            n("content://x/document/8", b"\xFF\xD8\xFF\xE0"),
+            "Photo from phone.jpg"
+        );
         assert_eq!(percent_decode("a%2Fb%zz%4"), "a/b%zz%4");
     }
 
@@ -243,7 +256,8 @@ mod tests {
         assert_eq!(Kind::of("a.MD"), Kind::Text);
         assert_eq!(Kind::of("a.pdf"), Kind::Pdf);
         assert_eq!(Kind::of("a.docx"), Kind::Docx);
-        assert_eq!(Kind::of("a.png"), Kind::Other);
+        assert_eq!(Kind::of("a.PNG"), Kind::Image);
+        assert_eq!(Kind::of("a.heic"), Kind::Other);
         assert_eq!(text("a.png", b"x").ok(), Some(None));
         assert!(text("a.txt", &[0xff, 0xfe]).is_err());
     }

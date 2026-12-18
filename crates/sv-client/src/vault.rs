@@ -190,6 +190,12 @@ struct AddBlob {
     wk_doc: String,
     model: String,
     chunks: Vec<EmbChunk>,
+    /// Images: the CLIP vector (absent until image search is on) and a small JPEG, base64.
+    /// Older app versions ignore both and list the image as a stored file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image: Option<Vec<f32>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumb: Option<String>,
 }
 
 /// The user's profile. Sealed on this device; the server stores only ciphertext.
@@ -207,8 +213,13 @@ pub struct DocInfo {
     pub mime: String,
     pub created: i64,
     pub chunks: usize,
-    /// "text", "pdf", "docx" or "other".
+    /// "text", "pdf", "docx", "image" or "other".
     pub kind: &'static str,
+    /// Images: a small JPEG preview, base64.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumb: Option<String>,
+    /// Images: findable by describing them (it has a CLIP vector).
+    pub described: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -313,6 +324,8 @@ pub struct Vault {
     docs: Vec<DocInfo>,
     wk_docs: HashMap<String, String>,
     chunks: Vec<Chunk>,
+    /// Image vectors, for `search_images`.
+    images: Vec<(Uuid, Vec<f32>)>,
     records: Vec<Record>,
     ollama: Ollama,
     /// Problems found while loading (undecryptable or missing documents, index damage).
@@ -364,6 +377,11 @@ fn mime_of(ext: &str) -> &'static str {
         "csv" => "text/csv",
         "pdf" => "application/pdf",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
         _ => "application/octet-stream",
     }
 }
@@ -532,6 +550,7 @@ impl Session {
             docs: Vec::new(),
             wk_docs: HashMap::new(),
             chunks: Vec::new(),
+            images: Vec::new(),
             records: Vec::new(),
             warnings: Vec::new(),
         };
@@ -815,6 +834,7 @@ impl Vault {
         self.warnings.clear();
         (self.files, self.index_file, self.records) = (HashMap::new(), None, Vec::new());
         (self.docs, self.wk_docs, self.chunks) = (Vec::new(), HashMap::new(), Vec::new());
+        self.images.clear();
         if self.s.offline {
             // The local copy of the index is all there is; trust its document list.
             let log = std::fs::read(self.index_paths().0).unwrap_or_default();
@@ -856,6 +876,7 @@ impl Vault {
 
         // The latest record per document wins; a delete hides earlier adds.
         let (mut docs, mut wk, mut chunks) = (Vec::new(), HashMap::new(), Vec::new());
+        let mut images = Vec::new();
         let mut latest = latest(&records);
         latest.sort_unstable_by_key(|&(_, k)| k);
         for (doc, k) in latest {
@@ -879,8 +900,11 @@ impl Vault {
                         mime: b.mime,
                         created: b.created,
                         chunks: b.chunks.len(),
+                        thumb: b.thumb,
+                        described: b.image.is_some(),
                     });
                     wk.insert(id, b.wk_doc);
+                    images.extend(b.image.map(|v| (doc, v)));
                     chunks.extend(b.chunks.into_iter().map(|c| Chunk {
                         doc,
                         text: c.text,
@@ -892,6 +916,7 @@ impl Vault {
         }
         docs.sort_by_key(|d| std::cmp::Reverse(d.created));
         (self.docs, self.wk_docs, self.chunks, self.records) = (docs, wk, chunks, records);
+        self.images = images;
     }
 
     fn open_add(&self, r: &Record) -> Result<AddBlob> {
@@ -983,32 +1008,58 @@ impl Vault {
             return err("file is larger than 100 MiB");
         }
 
-        // 1. extract, chunk and embed, all on this device
+        // 1. extract, chunk and embed (images: preview and CLIP vector), all on this device
         let mut note = None;
         let mut emb = Vec::new();
+        let (mut image, mut thumb) = (None, None);
         progress("extracting", None);
-        match extract::text(name, data) {
-            Ok(None) => {
-                note =
-                    Some("stored; only TXT, MD, CSV, PDF and DOCX files are searchable".to_string())
-            }
-            Err(e) => note = Some(format!("stored but not searchable: {e}")),
-            Ok(Some(text)) => {
-                progress("chunking", None);
-                let texts = rag::chunk(&text);
-                if texts.is_empty() {
-                    note = Some("stored; the document has no text".to_string());
-                } else {
-                    progress("embedding", None);
-                    match self.embed("search_document: ", &texts) {
-                        Ok(vecs) => {
-                            emb = texts
-                                .into_iter()
-                                .zip(vecs)
-                                .map(|(text, vec)| EmbChunk { text, vec })
-                                .collect();
+        if Kind::of(name) == Kind::Image {
+            // shortcut: previews live in the index (about 20 KB each), so every device loads
+            // them all; move them to their own Drive files if vaults grow past ~1,000 images.
+            match local_ai::decode_image(data) {
+                Err(e) => note = Some(format!("stored without a preview: {e}")),
+                Ok(img) => {
+                    thumb = local_ai::thumbnail(&img).ok().map(|t| b64(&t));
+                    match self.clip_dir() {
+                        Some(dir) => {
+                            progress("embedding", None);
+                            match local_ai::embed_image(dir, &img) {
+                                Ok(v) => image = Some(v),
+                                Err(e) => note = Some(format!("stored; found by name only: {e}")),
+                            }
                         }
-                        Err(e) => note = Some(format!("stored but not searchable: {e}")),
+                        None => note = Some(
+                            "stored; turn on the image vault in Images to find it by what it shows"
+                                .to_string(),
+                        ),
+                    }
+                }
+            }
+        } else {
+            match extract::text(name, data) {
+                Ok(None) => {
+                    note = Some(
+                        "stored; only TXT, MD, CSV, PDF and DOCX files are searchable".to_string(),
+                    )
+                }
+                Err(e) => note = Some(format!("stored but not searchable: {e}")),
+                Ok(Some(text)) => {
+                    progress("chunking", None);
+                    let texts = rag::chunk(&text);
+                    if texts.is_empty() {
+                        note = Some("stored; the document has no text".to_string());
+                    } else {
+                        progress("embedding", None);
+                        match self.embed("search_document: ", &texts) {
+                            Ok(vecs) => {
+                                emb = texts
+                                    .into_iter()
+                                    .zip(vecs)
+                                    .map(|(text, vec)| EmbChunk { text, vec })
+                                    .collect();
+                            }
+                            Err(e) => note = Some(format!("stored but not searchable: {e}")),
+                        }
                     }
                 }
             }
@@ -1031,8 +1082,15 @@ impl Vault {
             mime: mime_of(&ext_of(name)).to_string(),
             created: i64::try_from(now()).unwrap_or(0),
             wk_doc,
-            model: self.embed_model().to_string(),
+            model: if image.is_some() {
+                local_ai::IMAGE_MODEL
+            } else {
+                self.embed_model()
+            }
+            .to_string(),
             chunks: emb,
+            image,
+            thumb,
         })?);
         let rec = self.seal_record(id, OP_ADD, &blob)?;
 
@@ -1186,6 +1244,49 @@ impl Vault {
             })
             .collect();
         Ok(Answer { answer, sources })
+    }
+
+    /// Images ranked for `query`: names that contain it first, then pictures CLIP thinks it
+    /// describes (scores within `WINDOW` of the best, and at least `FLOOR`). Empty query: all.
+    pub fn search_images(&self, query: &str) -> Result<Vec<String>> {
+        const FLOOR: f32 = 0.18;
+        const WINDOW: f32 = 0.06;
+        let all = self.docs.iter().filter(|d| d.kind == "image");
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return Ok(all.map(|d| d.doc_id.clone()).collect());
+        }
+        let mut hits: Vec<(String, f32)> = all
+            .clone()
+            .filter(|d| d.name.to_lowercase().contains(&q))
+            .map(|d| (d.doc_id.clone(), 2.0))
+            .collect();
+        if let (Some(dir), false) = (self.clip_dir(), self.images.is_empty()) {
+            let t = local_ai::embed_image_query(dir, query.trim())?;
+            let scored: Vec<(Uuid, f32)> = self
+                .images
+                .iter()
+                .map(|(id, v)| (*id, v.iter().zip(&t).map(|(a, b)| a * b).sum()))
+                .collect();
+            let best = scored.iter().map(|s| s.1).fold(f32::MIN, f32::max);
+            for (id, score) in scored {
+                let id = id.to_string();
+                if score >= FLOOR.max(best - WINDOW) && !hits.iter().any(|h| h.0 == id) {
+                    hits.push((id, score));
+                }
+            }
+        }
+        hits.sort_by(|a, b| b.1.total_cmp(&a.1));
+        Ok(hits.into_iter().map(|h| h.0).collect())
+    }
+
+    /// The models folder, if image search is on (its files are downloaded).
+    fn clip_dir(&self) -> Option<&Path> {
+        let dir = self.s.ep.models.as_deref()?;
+        local_ai::CLIP
+            .iter()
+            .all(|m| local_ai::ready(dir, m))
+            .then_some(dir)
     }
 
     pub fn models(&self) -> Result<Vec<String>> {

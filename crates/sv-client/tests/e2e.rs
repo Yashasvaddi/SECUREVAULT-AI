@@ -980,3 +980,57 @@ fn upload_runs_beside_reads_then_commits_or_discards() {
     assert_eq!(v.docs().len(), 2);
     assert_eq!(&*v.read(&id, &quiet).unwrap().2, b"third note");
 }
+
+/// Images before the image vault is on: stored with a preview, listed on every device, found by
+/// name, kept out of answers; a file that is not really an image is still stored.
+#[test]
+fn images_are_stored_previewed_and_found_by_name() {
+    let e = env("images", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-iris")
+        .create(PASS, false)
+        .unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(640, 480, image::Rgb([30, 120, 200]))
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    let r = v.add_bytes("Holiday Beach.png", &png, &quiet).unwrap();
+    assert_eq!(
+        (r.doc.kind, r.doc.chunks, r.doc.described),
+        ("image", 0, false)
+    );
+    assert!(r.doc.thumb.is_some());
+    assert!(r.note.unwrap().contains("image vault"));
+    let bad = v.add_bytes("broken.jpg", b"not a jpeg", &quiet).unwrap();
+    assert!(bad.doc.thumb.is_none() && bad.note.unwrap().contains("without a preview"));
+    v.add_bytes("notes.txt", b"the beach trip is in june", &quiet)
+        .unwrap();
+
+    let beach = r.doc.doc_id;
+    assert_eq!(
+        v.search_images("beach").unwrap(),
+        std::slice::from_ref(&beach)
+    );
+    assert_eq!(v.search_images("").unwrap().len(), 2);
+    assert!(v.search_images("mountain").unwrap().is_empty());
+    assert_eq!(&*v.read(&beach, &quiet).unwrap().2, &png[..]);
+    assert!(
+        v.ask("when is the trip?", "qwen3:4b")
+            .unwrap()
+            .sources
+            .iter()
+            .all(|s| s.doc_id != beach)
+    );
+
+    // another device: the same list, preview included
+    let w = locked(&e.tmp.join("d2"), &e.ep, "g-iris")
+        .unlock(PASS, false)
+        .unwrap();
+    let d = w.docs().iter().find(|d| d.doc_id == beach).unwrap();
+    assert_eq!(
+        d.thumb,
+        v.docs().iter().find(|d| d.doc_id == beach).unwrap().thumb
+    );
+
+    v.delete(&beach, &quiet).unwrap();
+    assert_eq!(v.search_images("").unwrap().len(), 1);
+}

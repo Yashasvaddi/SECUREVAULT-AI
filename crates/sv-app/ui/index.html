@@ -112,6 +112,8 @@
       <svg viewBox="0 0 24 24"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 4v-4h0A2.5 2.5 0 0 1 4 13.5v-8Z"/></svg><span>Ask</span></button>
     <button class="nav" data-view="files" type="button">
       <svg viewBox="0 0 24 24"><path d="M3.5 7.5A2.5 2.5 0 0 1 6 5h3.6l2 2H18a2.5 2.5 0 0 1 2.5 2.5v7A2.5 2.5 0 0 1 18 19H6a2.5 2.5 0 0 1-2.5-2.5v-9Z"/></svg><span>Files</span></button>
+    <button class="nav" data-view="images" type="button">
+      <svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m4 17 5-5 4 4 2.5-2.5L20 18"/></svg><span>Images</span></button>
     <button class="nav" data-view="profile" type="button">
       <svg viewBox="0 0 24 24"><circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span>Profile</span></button>
     <div class="me">
@@ -163,6 +165,31 @@
       <div class="files" id="files"></div>
     </section>
 
+    <!-- Images: optional; nothing is downloaded for it until the user turns it on -->
+    <section class="view" id="view-images" hidden>
+      <div class="view-head">
+        <h2>Images <span class="count" id="img-count"></span></h2>
+        <div class="row img-on">
+          <button class="btn primary" id="add-img" type="button">+ Add images</button>
+        </div>
+      </div>
+      <div class="glass card img-optin" id="img-optin" hidden>
+        <h3>Do you want an image vault too?</h3>
+        <p class="muted small">Keep photos and scans in your vault and find them by describing them, like
+          "receipt", "passport" or "beach at sunset". Images are encrypted on <span class="device">this computer</span>
+          before they go to your Google Drive, the same as documents.</p>
+        <p class="muted small">It is optional. Turning it on downloads an image model once
+          (<span id="img-size"></span>, LAION CLIP), which runs on <span class="device">this computer</span>.
+          Nothing is downloaded until you choose to.</p>
+        <button class="btn primary" id="img-enable" type="button">Yes, turn on the image vault</button>
+      </div>
+      <form class="img-search img-on" id="form-img-search" role="search">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+        <input type="search" name="q" autocomplete="off" placeholder="Search by name or by what the picture shows…" aria-label="Search images">
+      </form>
+      <div class="gallery" id="gallery"></div>
+    </section>
+
     <!-- Profile -->
     <section class="view" id="view-profile" hidden>
       <h2>Profile &amp; settings</h2>
@@ -212,6 +239,7 @@
   </div>
   <pre id="viewer-text" hidden></pre>
   <iframe id="viewer-pdf" title="PDF preview" hidden></iframe>
+  <div id="viewer-img" hidden><img alt=""></div>
 </dialog>
 
 <!-- First-run: choose the AI engine -->
