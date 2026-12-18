@@ -151,6 +151,27 @@ impl Drive {
         Ok(self.query(tok, &q)?.into_iter().next().map(|f| f.id))
     }
 
+    /// The vault folder and `vault.sv` while they are in the Drive bin (kept there for 30 days).
+    const IN_BIN: &str =
+        "trashed=true and (appProperties has { key='sv_vault' and value='1' } or name='vault.sv')";
+
+    pub fn vault_in_bin(&self, tok: &str) -> Result<bool> {
+        Ok(!self.query(tok, Self::IN_BIN)?.is_empty())
+    }
+
+    /// Take the vault out of the bin (the folder brings back the files that went with it).
+    pub fn restore_vault(&self, tok: &str) -> Result<()> {
+        for f in self.query(tok, Self::IN_BIN)? {
+            let r = self
+                .agent
+                .patch(self.files(&format!("/{}?fields=id", enc(&f.id))))
+                .header("Authorization", format!("Bearer {tok}"))
+                .send_json(json!({"trashed": false}))?;
+            check(r)?;
+        }
+        Ok(())
+    }
+
     pub fn create_folder(&self, tok: &str) -> Result<String> {
         let r = self
             .agent

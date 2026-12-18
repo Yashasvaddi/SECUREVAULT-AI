@@ -161,6 +161,8 @@ struct DFile {
     version: u64,
     /// Earlier contents, oldest first (Drive revisions).
     old: Vec<Vec<u8>>,
+    /// In the Drive bin.
+    trashed: bool,
 }
 
 type Upload = (String, String, Vec<String>, usize, Vec<u8>);
@@ -249,8 +251,11 @@ fn fake_google() -> Google {
                     .files
                     .iter()
                     .filter(|(_, f)| f.owner == owner)
+                    .filter(|(_, f)| f.trashed == q.contains("trashed=true"))
                     .filter(|(_, f)| {
-                        if q.contains("appProperties") {
+                        if q.contains("trashed=true") {
+                            f.tag.is_some() || f.name == "vault.sv"
+                        } else if q.contains("appProperties") {
                             f.tag.is_some()
                         } else {
                             f.parents.iter().any(|x| x == q.split('\'').nth(1).unwrap())
@@ -285,6 +290,7 @@ fn fake_google() -> Google {
                         data: vec![],
                         version: 1,
                         old: Vec::new(),
+                        trashed: false,
                     },
                 );
                 json_reply(200, json!({ "id": new_id }))
@@ -347,6 +353,7 @@ fn fake_google() -> Google {
                     data,
                     version: 1,
                     old: Vec::new(),
+                    trashed: false,
                 };
                 let v = meta(&up, &f);
                 g.files.insert(up, f);
@@ -383,6 +390,12 @@ fn fake_google() -> Google {
                 let f = g.files.get_mut(&id_of(path)).unwrap();
                 f.parents.retain(|p| *p != from);
                 f.parents.push(to);
+                json_reply(200, json!({"id": id_of(path)}))
+            }
+            ("PATCH", path) if path.starts_with("/drive/v3/files/") && mine(&g, &id_of(path)) => {
+                let m: Value = serde_json::from_slice(&r.body).unwrap();
+                let f = g.files.get_mut(&id_of(path)).unwrap();
+                f.trashed = m["trashed"].as_bool().unwrap_or(f.trashed);
                 json_reply(200, json!({"id": id_of(path)}))
             }
             ("PATCH", path) if mine(&g, &id_of(path)) => {
@@ -1095,4 +1108,51 @@ fn images_are_stored_previewed_and_found_by_name() {
 
     v.delete(&beach, &quiet).unwrap();
     assert_eq!(v.search_images("").unwrap().len(), 1);
+}
+
+/// A vault in the Drive bin: sign-in offers to restore it (then it unlocks as before) or to
+/// start a new vault, which leaves the old one in the bin.
+#[test]
+fn vault_in_the_bin_can_be_restored_or_replaced() {
+    let e = env("bin", None);
+    let dir = e.tmp.join("d");
+    let mut v = locked(&dir, &e.ep, "g-bea").create(PASS, false).unwrap();
+    let id = v
+        .add_bytes("a.txt", b"kept note", &quiet)
+        .unwrap()
+        .doc
+        .doc_id;
+    v.logout();
+    let bin = |on: bool| {
+        for f in e.google.state.lock().unwrap().files.values_mut() {
+            if f.owner == "g-bea" && (f.tag.is_some() || f.name == "vault.sv") {
+                f.trashed = on;
+            }
+        }
+    };
+
+    // restore: back out of the bin, then the old password opens the old files
+    bin(true);
+    let mut s = locked(&dir, &e.ep, "g-bea");
+    assert!(s.in_bin() && !s.has_vault());
+    s.restore_from_bin().unwrap();
+    assert!(!s.in_bin() && s.has_vault());
+    let v = s.unlock(PASS, false).unwrap();
+    assert_eq!(&*v.read(&id, &quiet).unwrap().2, b"kept note");
+    v.logout();
+
+    // or a new vault: the old one stays in the bin, untouched
+    bin(true);
+    let s = locked(&dir, &e.ep, "g-bea");
+    assert!(s.in_bin());
+    let v = s.create("another password!", false).unwrap();
+    assert!(v.docs().is_empty());
+    let g = e.google.state.lock().unwrap();
+    assert_eq!(
+        g.files
+            .values()
+            .filter(|f| f.owner == "g-bea" && f.trashed)
+            .count(),
+        2
+    );
 }

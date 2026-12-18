@@ -291,6 +291,8 @@ pub struct Session {
     bundle: Option<(DriveFile, Bundle)>,
     /// No internet: unlocked from this device's copy of `vault.sv`; Drive is unreachable.
     offline: bool,
+    /// No live vault, but one is in the Drive bin.
+    in_bin: bool,
 }
 
 /// This device's copy of the vault bundle, for offline unlock (`accounts/<id>/vault.json`).
@@ -419,6 +421,26 @@ impl Session {
     /// Whether this Google account already has a vault (else: create one).
     pub fn has_vault(&self) -> bool {
         self.bundle.is_some()
+    }
+
+    /// No vault, but this account's vault is in the Drive bin: ask to restore it or start anew.
+    pub fn in_bin(&self) -> bool {
+        self.in_bin
+    }
+
+    /// Take the vault out of the Drive bin; then unlock it as usual.
+    pub fn restore_from_bin(&mut self) -> Result<()> {
+        let tok = self.tok()?;
+        self.drive.restore_vault(&tok)?;
+        self.folder = self.drive.find_folder(&tok)?;
+        self.bundle = load_bundle(&self.drive, &tok, self.folder.as_deref())?;
+        if self.bundle.is_none() {
+            return err(
+                "the vault could not be restored from the Google Drive bin: restore it at drive.google.com",
+            );
+        }
+        self.in_bin = false;
+        Ok(())
     }
 
     pub fn offline(&self) -> bool {
@@ -582,29 +604,9 @@ impl Vault {
         let drive = Drive::new(&ep.drive)?;
         let tok = g.access_token.clone();
         let folder = drive.find_folder(&tok)?;
-        let bundle = match &folder {
-            None => None,
-            Some(f) => match drive
-                .list(&tok, f)?
-                .into_iter()
-                .find(|x| x.name == BUNDLE_NAME)
-            {
-                None => None,
-                Some(file) => {
-                    if file.size > MAX_BUNDLE {
-                        return err("vault.sv in Drive is too large");
-                    }
-                    let b: Bundle = serde_json::from_slice(&drive.download(
-                        &tok,
-                        &file.id,
-                        file.size,
-                        &|_| {},
-                    )?)
-                    .map_err(|_| Error("vault.sv in Drive is damaged".into()))?;
-                    Some((file, b))
-                }
-            },
-        };
+        let bundle = load_bundle(&drive, &tok, folder.as_deref())?;
+        // A vault in the bin: the user restores it or makes a new one (`restore_from_bin`).
+        let in_bin = bundle.is_none() && drive.vault_in_bin(&tok)?;
         let mut device = Device::load(dir);
         device.last_email = Some(g.email.clone());
         device.save(dir)?;
@@ -621,6 +623,7 @@ impl Vault {
             folder,
             bundle,
             offline: false,
+            in_bin,
         };
         if let Some(amk) = s
             .bundle
@@ -656,6 +659,7 @@ impl Vault {
             folder: Some(String::new()),
             bundle: Some((DriveFile::default(), copy.bundle)),
             offline: true,
+            in_bin: false,
         };
         if let Some(amk) = remember_load(&account_id) {
             return Ok(SignIn::Unlocked(Box::new(s.open(amk, None)?)));
@@ -1378,6 +1382,33 @@ impl Vault {
     pub fn index_records(&self) -> usize {
         self.records.len()
     }
+}
+
+/// `vault.sv` in the vault folder, if there is one.
+fn load_bundle(
+    drive: &Drive,
+    tok: &str,
+    folder: Option<&str>,
+) -> Result<Option<(DriveFile, Bundle)>> {
+    Ok(match folder {
+        None => None,
+        Some(f) => match drive
+            .list(tok, f)?
+            .into_iter()
+            .find(|x| x.name == BUNDLE_NAME)
+        {
+            None => None,
+            Some(file) => {
+                if file.size > MAX_BUNDLE {
+                    return err("vault.sv in Drive is too large");
+                }
+                let b: Bundle =
+                    serde_json::from_slice(&drive.download(tok, &file.id, file.size, &|_| {})?)
+                        .map_err(|_| Error("vault.sv in Drive is damaged".into()))?;
+                Some((file, b))
+            }
+        },
+    })
 }
 
 /// Index of the last record for each document.

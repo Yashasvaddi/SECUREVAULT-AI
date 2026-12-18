@@ -24,6 +24,7 @@ if (phone) {
   }, 50));
 }
 let creating = false;     // the password step creates a new vault
+let newOverBin = false;   // the user chose a new vault although the old one is in the Drive bin
 let justCreated = false;
 let docs = [];
 
@@ -143,7 +144,15 @@ async function boot() {
   $("app").hidden = true; $("landing").hidden = false;
   $("lock").classList.remove("unlocking", "unlocked", "denied"); setTicks(0);
   const f = $("form-auth");
-  f.hidden = s.state !== "locked"; $("step-google").hidden = s.state === "locked";
+  const bin = s.state === "locked" && s.in_bin && !newOverBin;
+  f.hidden = s.state !== "locked" || bin; $("step-google").hidden = s.state === "locked";
+  $("step-bin").hidden = !bin;
+  if (bin) {
+    $("bin-hint").textContent = `${s.email} already has a SecureVault AI vault, but it is in the Google Drive bin. ` +
+      "Restore it to open your files with your vault password, or start a new, empty vault.";
+    binNote("");
+    return;
+  }
   $("last-email").hidden = !s.last_email;
   $("last-email").textContent = s.last_email ? `Last signed in here as ${s.last_email}.` : "";
   $("offline").hidden = !s.offline_email;
@@ -171,6 +180,7 @@ function setPasswordStep(s) {
 }
 
 function pwNote(text) { $("pw-note").textContent = text; $("pw-note").hidden = !text; }
+function binNote(text) { $("bin-note").textContent = text; $("bin-note").hidden = !text; }
 
 // ---------------------------------------------------------------- lock art (all decorative)
 function svg(tag, attrs, parent) {
@@ -245,7 +255,18 @@ $("offline").onclick = () => run($("offline"), "Opening…", async () => {
   await boot();
 }, authNote);
 
-$("switch-account").onclick = async () => { await invoke("logout"); await boot(); };
+$("switch-account").onclick = async () => { newOverBin = false; await invoke("logout"); await boot(); };
+$("bin-switch").onclick = $("switch-account").onclick;
+$("bin-restore").onclick = () => run($("bin-restore"), "Restoring from the bin…", async () => {
+  await invoke("restore_vault");
+  await boot(); // the vault is back: ask for its password
+}, binNote);
+$("bin-new").onclick = () => {
+  if (!confirm("Create a new, empty vault?\n\nYour old vault stays in the Google Drive bin, where Drive deletes it after 30 days. " +
+    "The new vault cannot open its files: to keep them, restore the old vault instead.")) return;
+  newOverBin = true;
+  boot();
+};
 
 $("form-auth").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -256,6 +277,7 @@ $("form-auth").addEventListener("submit", (e) => {
   run($("auth-submit"), creating ? "Creating vault… (deriving keys)" : "Unlocking… (deriving keys)", async () => {
     await invoke("unlock", { password: f.password.value, remember: f.remember.checked, create: creating });
     justCreated = creating;
+    newOverBin = false;
     f.password.value = ""; f.password2.value = "";
     await unlockedAnimation();
     await boot();

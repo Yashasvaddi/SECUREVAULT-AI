@@ -89,6 +89,15 @@
         <p class="muted small center" id="last-email" hidden></p>
         <button class="btn ghost wide" id="offline" type="button" hidden>No internet? Open offline</button>
       </div>
+      <!-- step 2a: this account's vault is in the Google Drive bin -->
+      <div id="step-bin" class="stack" hidden>
+        <h2 class="card-title">We found your existing vault</h2>
+        <p class="hint" id="bin-hint"></p>
+        <p class="note" id="bin-note" hidden></p>
+        <button class="btn primary wide" id="bin-restore" type="button">Restore it and use it</button>
+        <button class="btn ghost wide" id="bin-new" type="button">Create a new vault instead</button>
+        <button class="btn ghost wide" id="bin-switch" type="button">Use another Google account</button>
+      </div>
       <!-- step 2: vault password -->
       <form id="form-auth" class="form" hidden>
         <h2 class="card-title" id="pw-title">Unlock your vault</h2>

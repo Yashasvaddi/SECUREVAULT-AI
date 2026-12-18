@@ -176,6 +176,8 @@ struct Status {
     /// The Google account whose vault this device can open offline.
     offline_email: Option<String>,
     warnings: Vec<String>,
+    /// Locked with no vault, but this account's vault is in the Google Drive bin.
+    in_bin: bool,
 }
 
 #[tauri::command(async)]
@@ -195,6 +197,7 @@ fn status(app: AppHandle, st: State<AppState>) -> Res<Status> {
             offline: v.offline_mode(),
             offline_email,
             warnings: v.warnings.clone(),
+            in_bin: false,
         },
         (None, Some(s)) => Status {
             state: "locked",
@@ -205,6 +208,7 @@ fn status(app: AppHandle, st: State<AppState>) -> Res<Status> {
             offline: s.offline(),
             offline_email,
             warnings: Vec::new(),
+            in_bin: s.in_bin(),
         },
         (None, None) => Status {
             state: "out",
@@ -215,6 +219,7 @@ fn status(app: AppHandle, st: State<AppState>) -> Res<Status> {
             offline: false,
             offline_email,
             warnings: Vec::new(),
+            in_bin: false,
         },
     })
 }
@@ -291,6 +296,14 @@ fn save_profile(st: State<AppState>, display_name: String, email: String) -> Res
 #[tauri::command(async)]
 fn set_remember(st: State<AppState>, on: bool) -> Res<()> {
     read_vault(&st, |v| v.set_remembered(on))
+}
+
+/// "Restore it": take the vault found in the Google Drive bin back out; the UI then unlocks it.
+#[tauri::command(async)]
+fn restore_vault(st: State<AppState>) -> Res<()> {
+    let mut l = st.locked.lock().map_err(lock_err)?;
+    let s = l.as_mut().ok_or("sign in with Google first")?;
+    s.restore_from_bin().map_err(|e| e.to_string())
 }
 
 #[tauri::command(async)]
@@ -711,6 +724,7 @@ pub fn run() {
             google_sign_in,
             open_offline,
             unlock,
+            restore_vault,
             logout,
             get_profile,
             save_profile,
