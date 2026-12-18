@@ -4896,7 +4896,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sv-app"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64ct",
  "serde",
@@ -4912,7 +4912,7 @@ dependencies = [
 
 [[package]]
 name = "sv-client"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "base64ct",
  "getrandom 0.4.4",
@@ -4935,7 +4935,7 @@ dependencies = [
 
 [[package]]
 name = "sv-core"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "aead-stream",
  "aes-gcm",
