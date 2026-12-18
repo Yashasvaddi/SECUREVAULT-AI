@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{TITLE} · SecureVault AI</title>
+<style>
+  :root { --ink: #0b1220; --muted: #5b6478; --edge: rgba(255,255,255,.75); }
+  * { box-sizing: border-box; margin: 0; }
+  html, body { height: 100%; }
+  body { font: 16px/1.55 "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif; color: var(--ink);
+    display: grid; place-items: center; padding: 24px; overflow: hidden;
+    background: linear-gradient(135deg, #ecebfb 0%, #e3eefc 50%, #fdeee4 100%); }
+  .glow { position: fixed; inset: -20%; z-index: -1; filter: blur(70px); opacity: .7;
+    background: radial-gradient(30% 35% at 25% 30%, #c9c3f5, transparent 70%),
+                radial-gradient(30% 35% at 75% 35%, #bcdaf7, transparent 70%),
+                radial-gradient(35% 35% at 55% 80%, #fbd5bf, transparent 70%); }
+  .card { width: min(440px, 100%); text-align: center; padding: 40px 32px 32px; border-radius: 28px;
+    background: rgba(255,255,255,.62); border: 1px solid var(--edge); backdrop-filter: blur(24px) saturate(150%);
+    box-shadow: 0 30px 70px -30px rgba(30,50,110,.45); animation: rise .5s cubic-bezier(.2,.8,.2,1) both; }
+  .brand { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: .95rem; letter-spacing: .01em; margin-bottom: 28px; }
+  .brand svg { width: 26px; height: 26px; }
+  .badge { width: 72px; height: 72px; border-radius: 50%; margin: 0 auto 20px; display: grid; place-items: center;
+    background: {BADGE}; box-shadow: 0 14px 30px -14px {SHADOW}; animation: pop .55s .15s cubic-bezier(.2,1.4,.4,1) both; }
+  .badge svg { width: 34px; height: 34px; fill: none; stroke: #fff; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; }
+  h1 { font-size: 1.6rem; letter-spacing: -.01em; margin-bottom: 8px; }
+  p { color: var(--muted); font-size: 1rem; }
+  .note { margin-top: 26px; padding-top: 18px; border-top: 1px solid rgba(15,23,42,.08); font-size: .8rem; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+  @keyframes pop { from { opacity: 0; transform: scale(.6); } }
+  @media (prefers-reduced-motion: reduce) { .card, .badge { animation: none; } }
+</style>
+</head>
+<body>
+<div class="glow" aria-hidden="true"></div>
+<main class="card">
+  <div class="brand">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="mk" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#334155"/><stop offset="1" stop-color="#0b1220"/></linearGradient></defs><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z" fill="url(#mk)"/><path d="M9.5 11V9.5a2.5 2.5 0 0 1 5 0V11" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="8.5" y="11" width="7" height="5.5" rx="1.4" fill="#fff"/></svg>
+    SecureVault AI
+  </div>
+  <div class="badge" aria-hidden="true"><svg viewBox="0 0 24 24">{ICON}</svg></div>
+  <h1>{TITLE}</h1>
+  <p>{BODY}</p>
+  <p class="note">Your vault password is only ever typed in the app, never in this browser.</p>
+</main>
+<script>history.replaceState(null, "", "/"); // keep the one-time sign-in code out of the address bar and history</script>
+</body>
+</html>

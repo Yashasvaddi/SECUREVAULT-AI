@@ -260,14 +260,13 @@ fn authorize(cfg: &GoogleConfig, open_url: &dyn Fn(&str) -> Result<()>) -> Resul
                 .map(decode)
         };
         let ok = get("state").as_deref() == Some(state.as_str()) && get("code").is_some();
-        let page = if ok {
-            "Signed in. You can close this tab and return to SecureVault AI."
-        } else {
-            "Sign-in did not complete. Return to SecureVault AI and try again."
-        };
+        let page = callback_page(ok);
         let _ = stream.write_all(
             format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\
+                 Cache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\
+                 Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n\
+                 Connection: close\r\n\r\n{page}",
                 page.len()
             )
             .as_bytes(),
@@ -285,6 +284,33 @@ fn authorize(cfg: &GoogleConfig, open_url: &dyn Fn(&str) -> Result<()>) -> Resul
         };
     }
     err("Google sign-in timed out")
+}
+
+/// The page the browser shows after Google sends it back to the app (fixed text only).
+fn callback_page(ok: bool) -> String {
+    let (title, body, icon, badge, shadow) = if ok {
+        (
+            "Sign-in complete",
+            "You can now close this tab and go back to the SecureVault AI app to continue.",
+            r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#,
+            "linear-gradient(180deg, #34c38f, #15803d)",
+            "rgba(21,128,61,.7)",
+        )
+    } else {
+        (
+            "Sign-in did not complete",
+            "Close this tab, go back to the SecureVault AI app and choose Continue with Google again.",
+            r#"<path d="M12 7v6M12 17h.01"/>"#,
+            "linear-gradient(180deg, #f6a96b, #c2410c)",
+            "rgba(194,65,12,.7)",
+        )
+    };
+    include_str!("callback.html")
+        .replace("{TITLE}", title)
+        .replace("{BODY}", body)
+        .replace("{ICON}", icon)
+        .replace("{BADGE}", badge)
+        .replace("{SHADOW}", shadow)
 }
 
 pub(crate) fn encode(s: &str) -> String {
@@ -354,6 +380,17 @@ mod tests {
             assert!(identity(&cfg, &tok(c)).is_err(), "{k}");
         }
         assert!(identity(&cfg, &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn callback_pages_are_filled_in() {
+        for ok in [true, false] {
+            let p = callback_page(ok);
+            for slot in ["{TITLE}", "{BODY}", "{ICON}", "{BADGE}", "{SHADOW}"] {
+                assert!(!p.contains(slot), "{slot} left in the page");
+            }
+        }
+        assert!(callback_page(true).contains("Sign-in complete"));
     }
 
     #[test]
