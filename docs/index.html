@@ -56,8 +56,8 @@
     <div class="hero-copy">
       <p class="eyebrow"><span class="dot"></span> Free for Windows and Android · open source (MIT)</p>
       <h1>Your documents,<br><span class="soft">encrypted before they leave.</span></h1>
-      <p class="lead">SecureVault AI encrypts your files on your own computer, keeps them in your own
-        Google Drive, and answers questions about them with an AI that runs on your device.
+      <p class="lead">SecureVault AI encrypts your documents and photos on your own computer, keeps them in
+        your own Google Drive, and answers questions about them with an AI that runs on your device.
         SecureVault AI has no server of its own, so your files never pass through us.</p>
       <div class="cta">
         <a class="btn big solid dl-link" id="download" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">
@@ -87,6 +87,7 @@
         <aside class="win-side">
           <button type="button" data-view="ask" class="on">Ask</button>
           <button type="button" data-view="files">Files</button>
+          <button type="button" data-view="images">Images</button>
           <button type="button" data-view="profile">Profile</button>
         </aside>
         <div class="win-main">
@@ -115,6 +116,12 @@
             <div class="f-head"><strong>Your files</strong><button class="d-btn dark d-add" type="button">+ Add documents</button></div>
             <div class="d-files"></div>
           </section>
+          <section data-v="images" hidden>
+            <div class="f-head"><strong>Images</strong><button class="d-btn dark d-addimg" type="button">+ Add images</button></div>
+            <label class="d-search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
+              <input type="search" placeholder="Search by name or what it shows&hellip;" aria-label="Search the demo images"></label>
+            <div class="d-gallery"></div>
+          </section>
           <section data-v="profile" hidden>
             <div class="d-prof">
               <div class="d-avatar">D</div>
@@ -130,12 +137,18 @@
             <button class="d-pick" type="button"><i class="d-icon">PDF</i>trip-notes.pdf<small>184 KB</small></button>
             <div class="d-actions"><button class="d-btn d-cancel" type="button">Cancel</button><button class="d-btn dark d-open" type="button">Open</button></div>
           </div>
+          <div class="d-picker d-picker-img" hidden>
+            <strong>Add images to the vault</strong>
+            <button class="d-pick d-pickimg" type="button"><i class="d-icon img">JPG</i>cafe-receipt.jpg<small>2.1 MB</small></button>
+            <div class="d-actions"><button class="d-btn d-cancel" type="button">Cancel</button><button class="d-btn dark d-openimg" type="button">Open</button></div>
+          </div>
           <div class="d-task" hidden>
             <b>Adding to your vault</b><span class="d-tfile">trip-notes.pdf</span><span class="d-step"></span><div class="d-bar"><i></i></div>
           </div>
           <div class="d-viewer" hidden>
             <div class="d-vhead"><strong>trip-notes.pdf</strong><span class="d-pill">decrypted on this device</span><button class="d-btn d-vclose" type="button">Close</button></div>
             <pre></pre>
+            <div class="d-vimg" hidden></div>
           </div>
         </div>
       </div>
@@ -185,7 +198,7 @@
       <article class="card glass">
         <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/></svg></span>
         <h3>A private AI, built in</h3>
-        <p>Ask questions and get answers with sources. The built-in model (Qwen3 4B) runs locally on your GPU or CPU, or you can use models you already have in Ollama.</p>
+        <p>Ask questions about your PDF, Word, text, Markdown and CSV files and get answers with sources. The built-in model (Qwen3 4B) runs locally on your GPU or CPU, or you can use models you already have in Ollama.</p>
       </article>
       <article class="card glass">
         <span class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></span>
@@ -198,9 +211,9 @@
         <p>Without an internet connection, the last vault used on this computer opens from its local encrypted copy, so you can still read your files and ask questions.</p>
       </article>
       <article class="card glass">
-        <span class="ic"><svg viewBox="0 0 24 24"><path d="M14 3h-4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2ZM11 17h2"/></svg></span>
-        <h3>PDF, Word, text and more</h3>
-        <p>Add PDF, DOCX, TXT, Markdown and CSV files. They are read and indexed on your computer, then encrypted and uploaded.</p>
+        <span class="ic"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m4 17 5-5 4 4 2.5-2.5L20 18"/></svg></span>
+        <h3>Photos you can search <span class="tagnew">New</span></h3>
+        <p>Turn on the optional image vault to keep photos and scans encrypted too, and find them by describing them: &ldquo;receipt&rdquo;, &ldquo;beach at sunset&rdquo;. Its image model downloads only if you turn it on, and runs on your device.</p>
       </article>
     </div>
   </section>
@@ -235,8 +248,8 @@
       <div>
         <h3 class="no">Goes to your Google Drive</h3>
         <ul>
-          <li>Encrypted documents (unreadable without your password)</li>
-          <li>An encrypted search index and an encrypted profile</li>
+          <li>Encrypted documents and images (unreadable without your password)</li>
+          <li>An encrypted search index, with small encrypted previews of your images, and an encrypted profile</li>
           <li>File sizes and upload times, which Google Drive can see</li>
         </ul>
       </div>
@@ -260,6 +273,8 @@
         <p>Yes. The installer is not code-signed yet, so SmartScreen does not recognise the publisher. Click <b>More info</b>, then <b>Run anyway</b>. Code signing is planned; see the <a href="code-signing.html">code signing policy</a>.</p></details>
       <details class="glass"><summary>Why does it ask for access to my Google Drive?</summary>
         <p>To store your encrypted documents there. Google sign-in gives SecureVault AI your email address, to find your vault, and access to <b>only the files this app creates</b> in your Drive; it cannot see any of your other files. You can remove its access at any time from your <a href="https://myaccount.google.com/permissions">Google Account permissions</a>.</p></details>
+      <details class="glass"><summary>Can it keep and search my photos?</summary>
+        <p>Yes, if you want it to. The image vault is optional: open <b>Images</b> in the app and turn it on. That downloads an image model once (LAION CLIP, about 300 MB), which runs on your device. Photos and scans are encrypted before upload, like documents, and you can find them by name or by describing what they show.</p></details>
       <details class="glass"><summary>What if I forget my vault password?</summary>
         <p>It cannot be recovered or reset, because no one else ever holds it. If "Remember this device" is on, this PC can still open the vault with Google alone, so you can save your files.</p></details>
       <details class="glass"><summary>Do I need a powerful computer?</summary>

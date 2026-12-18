@@ -105,7 +105,8 @@ yt.addEventListener("click", async (e) => {
 
 // ---------------------------------------------------------------- app preview
 // A working mock-up with sample data. It plays a tour on a loop (Files -> add a document ->
-// Ask -> type a question -> answer with its source); any click by the visitor takes over,
+// Ask -> type a question -> answer with its source -> Images -> add a photo -> search for it by
+// describing it -> open it); any click by the visitor takes over,
 // and the tour starts again by itself after 10 seconds without interaction. Nothing leaves
 // the page: the answers are canned.
 const demo = document.getElementById("demo");
@@ -122,6 +123,25 @@ const ANSWERS = [
   [/train|home|sunday|leave|back/i, "The train home is on Sunday at 4 pm.", 0.74],
   [/meet|friday|where|lighthouse|map|when/i, "At the old lighthouse, 7 pm. Bring the blue map.", 0.82],
 ];
+// Sample pictures, drawn here (no photos): what the image vault would find by description.
+const PICS = {
+  beach: { name: "beach-sunset.jpg", find: /beach|sunset|sun|sea|ocean|coast|holiday|evening|water/i,
+    svg: `<defs><linearGradient id="pb1" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#f6a96b"/><stop offset=".55" stop-color="#f5b69e"/><stop offset="1" stop-color="#e9c7d8"/></linearGradient></defs>
+      <rect width="160" height="120" fill="url(#pb1)"/><circle cx="80" cy="66" r="20" fill="#fde7c2"/><rect y="66" width="160" height="30" fill="#5b7fb8"/>
+      <path d="M0 74h160M10 82h50M90 80h60" stroke="#fde7c2" stroke-opacity=".55" stroke-width="2"/><path d="M0 96q40-8 80 0t80 0v24H0z" fill="#f2d3a6"/>` },
+  hike: { name: "mountain-hike.jpg", find: /mountain|hike|hiking|snow|peak|trek|hill|trip|nature/i,
+    svg: `<rect width="160" height="120" fill="#bcdaf7"/><circle cx="128" cy="26" r="10" fill="#fff6d8"/>
+      <path d="M-5 100 50 34l26 30 22-22 67 58z" fill="#6f86b0"/><path d="M50 34 36 51l8-3 6 7 6-8 7 2z" fill="#fff"/><path d="M98 42l-10 10 7-1 4 5 4-6 6 1z" fill="#fff"/>
+      <path d="M0 96q50-14 90-4t70-6v34H0z" fill="#7fb07a"/>` },
+  receipt: { name: "cafe-receipt.jpg", find: /receipt|bill|lunch|caf[eé]|total|paid|expense|invoice|food/i,
+    svg: `<rect width="160" height="120" fill="#d8c3a5"/><g transform="rotate(-6 80 60)"><path d="M52 8h56v100l-7-4-7 4-7-4-7 4-7-4-7 4-7-4-7 4z" fill="#fffdf8"/>
+      <text x="80" y="24" font-family="ui-monospace,monospace" font-size="7" font-weight="700" text-anchor="middle" fill="#334155">HARBOUR CAFÉ</text>
+      <path d="M60 34h28M60 42h22M60 50h30M60 58h18" stroke="#94a3b8" stroke-width="3"/><path d="M94 34h8M96 42h6M94 50h8M96 58h6" stroke="#94a3b8" stroke-width="3"/>
+      <path d="M60 70h42" stroke="#334155" stroke-width="1"/><text x="60" y="82" font-family="ui-monospace,monospace" font-size="7" font-weight="700" fill="#0b1220">TOTAL</text>
+      <text x="102" y="82" font-family="ui-monospace,monospace" font-size="7" font-weight="700" text-anchor="end" fill="#0b1220">24.50</text></g>` },
+};
+const IMG_QUERY = "lunch receipt";
+const IMG_STEPS = ["Reading the image", "Finding what it shows", "Encrypting on this device", "Uploading to Google Drive", "Saving the encrypted index"];
 const STEPS = ["Reading the file", "Chunking the text", "Embedding with the local AI", "Encrypting on this device", "Uploading to Google Drive", "Saving the encrypted index"];
 
 // the dial: ticks fill in, then the lock opens (while answering)
@@ -154,7 +174,8 @@ const wait = (ms, tok) => new Promise((res, rej) => setTimeout(async function go
 
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const chat = q(".chat"), input = q(".composer input"), files = q(".d-files"), task = q(".d-task"), picker = q(".d-picker"), viewer = q(".d-viewer");
-let hasDoc = false;
+const gallery = q(".d-gallery"), search = q(".d-search input"), imgPicker = q(".d-picker-img");
+let hasDoc = false, hasReceipt = false;
 
 function show(view) {
   for (const b of demo.querySelectorAll(".win-side button")) b.classList.toggle("on", b.dataset.view === view);
@@ -176,17 +197,43 @@ function renderFiles() {
   card.append(top, el("span", "d-pill", `searchable · ${DOC.chunks} chunks`), btns);
   files.append(card);
 }
-function openViewer() { viewer.querySelector("pre").textContent = DOC.text; viewer.hidden = false; }
+function openViewer(pic) {
+  q(".d-vhead strong").textContent = pic ? pic.name : DOC.name;
+  viewer.querySelector("pre").hidden = !!pic;
+  q(".d-vimg").hidden = !pic;
+  if (pic) q(".d-vimg").innerHTML = `<svg viewBox="0 0 160 120" role="img" aria-label="${pic.name}">${pic.svg}</svg>`;
+  else viewer.querySelector("pre").textContent = DOC.text;
+  viewer.hidden = false;
+}
 
-async function upload(tok) {
-  const step = q(".d-step"), bar = q(".d-bar i");
+// Images: the gallery, filtered by the search box (name, or what the picture shows)
+function renderImages() {
+  const term = search.value.trim();
+  const words = term.toLowerCase().split(/\s+/).filter(Boolean);
+  const pics = [PICS.beach, PICS.hike, ...(hasReceipt ? [PICS.receipt] : [])]
+    .filter((p) => !words.length || words.some((w) => p.name.includes(w) || p.find.test(w)));
+  gallery.replaceChildren();
+  if (!pics.length) return gallery.append(el("p", "d-empty", "No images match. Try other words."));
+  for (const p of pics) {
+    const b = el("button", "d-shot"); b.type = "button"; b.dataset.pic = p.name;
+    b.innerHTML = `<svg viewBox="0 0 160 120" aria-hidden="true">${p.svg}</svg>`;
+    b.append(el("span", null, p.name));
+    b.onclick = () => { stopTour(); openViewer(p); };
+    gallery.append(b);
+  }
+}
+
+async function upload(tok, image = false) {
+  const step = q(".d-step"), bar = q(".d-bar i"), steps = image ? IMG_STEPS : STEPS;
+  q(".d-tfile").textContent = image ? PICS.receipt.name : DOC.name;
   task.hidden = false; bar.style.width = "0";
-  for (let i = 0; i < STEPS.length; i++) {
-    step.textContent = `Step ${i + 1} of ${STEPS.length}: ${STEPS[i]}`;
-    bar.style.width = `${((i + 1) / STEPS.length) * 100}%`;
+  for (let i = 0; i < steps.length; i++) {
+    step.textContent = `Step ${i + 1} of ${steps.length}: ${steps[i]}`;
+    bar.style.width = `${((i + 1) / steps.length) * 100}%`;
     await wait(STILL ? 0 : 420, tok);
   }
-  task.hidden = true; hasDoc = true; renderFiles();
+  task.hidden = true;
+  if (image) { hasReceipt = true; renderImages(); } else { hasDoc = true; renderFiles(); }
 }
 
 function bubble(cls, text) { const b = el("div", `bubble ${cls}`); if (cls === "ai") b.append(el("small", null, "Vault")); b.append(text); chat.append(b); return b; }
@@ -225,13 +272,14 @@ async function click(target, tok) {
 const tab = (v) => q(`.win-side [data-view="${v}"]`);
 
 function reset() {
-  hasDoc = false; renderFiles(); chat.replaceChildren(); input.value = ""; relock();
-  task.hidden = picker.hidden = viewer.hidden = true; q(".d-pick").classList.remove("sel"); show("ask");
+  hasDoc = hasReceipt = false; renderFiles(); search.value = ""; renderImages(); chat.replaceChildren(); input.value = ""; relock();
+  task.hidden = picker.hidden = imgPicker.hidden = viewer.hidden = true;
+  q(".d-pick").classList.remove("sel"); q(".d-pickimg").classList.remove("sel"); show("ask");
 }
 async function tour() {
   const tok = live = {};
   clearTimeout(idle);
-  reset(); cur.removeAttribute("hidden"); input.readOnly = true;
+  reset(); cur.removeAttribute("hidden"); input.readOnly = search.readOnly = true;
   try {
     for (;;) {
       await wait(600, tok);
@@ -246,17 +294,31 @@ async function tour() {
       await wait(200, tok);
       await click(q(".d-send"), tok); input.value = "";
       await ask(QUESTION, tok);
-      await wait(4000, tok);
+      await wait(2600, tok);
+      // the image vault: add a photo, then find it by describing it
+      await click(tab("images"), tok); show("images"); await wait(500, tok);
+      await click(q(".d-addimg"), tok); imgPicker.hidden = false; await wait(250, tok);
+      await click(q(".d-pickimg"), tok); q(".d-pickimg").classList.add("sel");
+      await click(q(".d-openimg"), tok); imgPicker.hidden = true; q(".d-pickimg").classList.remove("sel");
+      await upload(tok, true); await wait(700, tok);
+      await click(search, tok);
+      for (const ch of IMG_QUERY) { search.value += ch; renderImages(); await wait(45, tok); }
+      await wait(700, tok);
+      await click(gallery.firstElementChild, tok); openViewer(PICS.receipt);
+      await wait(2800, tok);
       reset();
     }
   } catch (e) { if (e !== STOP) throw e; }
 }
 function stopTour() {
   if (!live) return;
-  live = null; cur.setAttribute("hidden", ""); input.readOnly = false;
+  live = null; cur.setAttribute("hidden", ""); input.readOnly = search.readOnly = false;
   resumeLater();
-  picker.hidden = true; q(".d-pick").classList.remove("sel");
-  if (!task.hidden) { task.hidden = true; hasDoc = true; renderFiles(); }   // an interrupted upload finishes
+  picker.hidden = imgPicker.hidden = true; q(".d-pick").classList.remove("sel"); q(".d-pickimg").classList.remove("sel");
+  if (!task.hidden) {   // an interrupted upload finishes
+    task.hidden = true;
+    if (q(".d-tfile").textContent === PICS.receipt.name) { hasReceipt = true; renderImages(); } else { hasDoc = true; renderFiles(); }
+  }
   chat.querySelectorAll(".thinking").forEach((t) => t.closest(".bubble").remove());
 }
 
@@ -264,7 +326,12 @@ function stopTour() {
 for (const b of demo.querySelectorAll(".win-side button")) b.onclick = () => { stopTour(); viewer.hidden = true; show(b.dataset.view); };
 q(".d-add").onclick = () => { stopTour(); picker.hidden = false; };
 q(".d-pick").onclick = () => q(".d-pick").classList.add("sel");
-q(".d-cancel").onclick = () => { picker.hidden = true; };
+for (const c of demo.querySelectorAll(".d-cancel")) c.onclick = () => { picker.hidden = imgPicker.hidden = true; };
+q(".d-addimg").onclick = () => { stopTour(); imgPicker.hidden = false; };
+q(".d-pickimg").onclick = () => q(".d-pickimg").classList.add("sel");
+q(".d-openimg").onclick = () => { imgPicker.hidden = true; q(".d-pickimg").classList.remove("sel"); if (!hasReceipt) upload(undefined, true); };
+search.addEventListener("pointerdown", stopTour);
+search.addEventListener("input", renderImages);
 q(".d-open").onclick = () => { picker.hidden = true; upload(); };
 q(".d-vclose").onclick = () => { viewer.hidden = true; };
 q(".composer").onsubmit = (e) => { e.preventDefault(); stopTour(); const v = input.value.trim(); if (!v) return; input.value = ""; ask(v); };

@@ -104,6 +104,21 @@ h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); letter-spacing: -.05em; margin-bot
   color: #d93025; background: linear-gradient(180deg, #fff, #e8eef7); border: 1px solid var(--line); clip-path: polygon(0 0, 70% 0, 100% 22%, 100% 100%, 0 100%); }
 .d-pill { align-self: flex-start; font-size: .68rem; font-weight: 600; color: #15803d; background: rgba(34,197,94,.1); border: 1px solid rgba(34,197,94,.3); padding: 2px 9px; border-radius: 999px; }
 .d-fbtns { display: flex; gap: 6px; }
+.d-icon.img { color: #0f8a6b; }
+.d-search { position: relative; display: block; }
+.d-search svg { position: absolute; left: 10px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); fill: none; stroke: var(--muted); stroke-width: 2; stroke-linecap: round; }
+.d-search input { width: 100%; font: inherit; font-size: .78rem; padding: 7px 10px 7px 30px; border-radius: 999px; border: 1px solid rgba(15,23,42,.12); background: rgba(255,255,255,.85); color: var(--ink); outline: none; }
+.d-search input:focus { border-color: var(--powder); }
+.d-gallery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; align-content: start; }
+.d-shot { display: flex; flex-direction: column; gap: 4px; padding: 5px 5px 7px; border-radius: 12px; background: rgba(255,255,255,.85); border: 1px solid rgba(15,23,42,.12);
+  box-shadow: 0 10px 22px -18px rgba(20,60,120,.55); text-align: left; animation: rise .45s var(--ease) both; transition: transform .15s; }
+.d-shot svg { display: block; width: 100%; height: auto; aspect-ratio: 4 / 3; border-radius: 8px; }
+.d-shot span { font-size: .66rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 2px; }
+.d-shot.pressed, .d-pick.pressed { transform: scale(.96); }
+.d-vimg { flex: 1; min-height: 0; display: grid; place-items: center; background: rgba(15,23,42,.04); border-radius: 10px; padding: 10px; }
+.d-vimg svg { max-width: 100%; max-height: 100%; height: 100%; border-radius: 8px; box-shadow: 0 14px 30px -18px rgba(11,18,32,.6); }
+.tagnew { display: inline-block; vertical-align: middle; margin-left: 6px; font-size: .62rem; font-weight: 700; letter-spacing: .04em; text-transform: uppercase;
+  padding: 2px 8px; border-radius: 999px; color: #fff; background: linear-gradient(135deg, var(--sky), var(--peach)); }
 .d-picker, .d-task, .d-viewer { position: absolute; z-index: 3; background: rgba(255,255,255,.96); border: 1px solid rgba(15,23,42,.12); border-radius: 16px;
   box-shadow: 0 24px 48px -24px rgba(11,18,32,.45); animation: rise .3s var(--ease) both; }
 .d-picker { left: 50%; top: 50%; width: 250px; margin: -80px 0 0 -125px; padding: 14px; display: flex; flex-direction: column; gap: 10px; font-size: .8rem; }
@@ -115,7 +130,8 @@ h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); letter-spacing: -.05em; margin-bot
 .d-task b { font-size: .8rem; } .d-tfile { color: var(--muted); } .d-step { color: var(--ink-2); }
 .d-bar { height: 5px; margin-top: 4px; border-radius: 9px; background: rgba(15,23,42,.08); overflow: hidden; }
 .d-bar i { display: block; width: 0; height: 100%; background: linear-gradient(90deg, var(--sky), var(--powder)); transition: width .5s var(--ease); }
-.d-viewer { inset: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.d-viewer { inset: 10px; padding: 14px; display: flex; flex-direction: column; gap: 10px; background: #fff; }
+.d-vhead strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .d-vhead .d-pill { white-space: nowrap; }
 .d-vhead { display: flex; align-items: center; gap: 8px; font-size: .84rem; } .d-vhead .d-btn { margin-left: auto; }
 .d-viewer pre { flex: 1; overflow: auto; white-space: pre-wrap; font: .78rem/1.6 ui-monospace, Consolas, monospace; color: var(--ink-2); background: rgba(15,23,42,.03); border-radius: 10px; padding: 12px; }
 .d-prof { display: flex; align-items: center; gap: 12px; font-size: .86rem; } .d-prof span { display: block; font-size: .74rem; color: var(--muted); }
@@ -131,7 +147,9 @@ h1 { font-size: clamp(2.6rem, 5.4vw, 4.6rem); letter-spacing: -.05em; margin-bot
   .win-side { padding: 12px 6px; } .win-side button { padding: 7px 8px; font-size: .74rem; }
   .win-main { padding: 12px; }
   .d-task { left: 10px; right: 10px; width: auto; }
-  .d-add { font-size: .7rem; padding: 6px 10px; white-space: nowrap; }
+  .d-add, .d-addimg { font-size: .7rem; padding: 6px 10px; white-space: nowrap; }
+  .d-gallery { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .d-vhead .d-pill { display: none; }
   .f-head strong { white-space: nowrap; }
   .preview .dial { width: 88px; height: 88px; margin: 0 auto; } .preview .d-lock { width: 42px; left: 23px; top: 18px; }
 }
