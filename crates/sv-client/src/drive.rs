@@ -168,6 +168,42 @@ impl Drive {
             .ok_or_else(|| Error("Drive: bad reply".into()))
     }
 
+    /// Folders called `name` inside `parent` (normally one; two if two devices raced to make it).
+    pub fn subfolders(&self, tok: &str, parent: &str, name: &str) -> Result<Vec<String>> {
+        let q = format!(
+            "'{parent}' in parents and name='{name}' and mimeType='{FOLDER_MIME}' and trashed=false"
+        );
+        Ok(self.query(tok, &q)?.into_iter().map(|f| f.id).collect())
+    }
+
+    pub fn create_subfolder(&self, tok: &str, parent: &str, name: &str) -> Result<String> {
+        let r = self
+            .agent
+            .post(self.files("?fields=id"))
+            .header("Authorization", format!("Bearer {tok}"))
+            .send_json(json!({"name": name, "mimeType": FOLDER_MIME, "parents": [parent]}))?;
+        let v: Value = check(r)?.body_mut().read_json()?;
+        v.get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| Error("Drive: bad reply".into()))
+    }
+
+    /// Move a file from one folder to another (its content and id stay the same).
+    pub fn move_file(&self, tok: &str, id: &str, from: &str, to: &str) -> Result<()> {
+        let r = self
+            .agent
+            .patch(self.files(&format!(
+                "/{}?addParents={}&removeParents={}&fields=id",
+                enc(id),
+                enc(to),
+                enc(from)
+            )))
+            .header("Authorization", format!("Bearer {tok}"))
+            .send_json(json!({}))?;
+        check(r).map(drop)
+    }
+
     pub fn list(&self, tok: &str, folder: &str) -> Result<Vec<DriveFile>> {
         self.query(tok, &format!("'{folder}' in parents and trashed=false"))
     }

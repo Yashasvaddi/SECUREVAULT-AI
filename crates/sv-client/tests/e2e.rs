@@ -254,6 +254,9 @@ fn fake_google() -> Google {
                             f.tag.is_some()
                         } else {
                             f.parents.iter().any(|x| x == q.split('\'').nth(1).unwrap())
+                                && q.split("name='")
+                                    .nth(1)
+                                    .is_none_or(|n| n.starts_with(&format!("{}'", f.name)))
                         }
                     })
                     .map(|(id, f)| meta(id, f))
@@ -264,12 +267,20 @@ fn fake_google() -> Google {
                 let m: Value = serde_json::from_slice(&r.body).unwrap();
                 let tag = m["appProperties"]["sv_vault"].as_str().map(str::to_string);
                 let name = m["name"].as_str().unwrap().into();
+                let parents: Vec<String> = m["parents"]
+                    .as_array()
+                    .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+                    .unwrap_or_default();
+                assert!(
+                    parents.iter().all(|p| mine(&g, p)),
+                    "folder inside another account's"
+                );
                 g.files.insert(
                     new_id.clone(),
                     DFile {
                         owner,
                         name,
-                        parents: vec![],
+                        parents,
                         tag,
                         data: vec![],
                         version: 1,
@@ -362,6 +373,17 @@ fn fake_google() -> Google {
                 let i: usize = rev.trim_start_matches('r').parse().unwrap();
                 g.files.get_mut(&id).unwrap().old[i].clear();
                 (204, vec![], vec![])
+            }
+            ("PATCH", path) if r.query("addParents").is_some() && mine(&g, &id_of(path)) => {
+                let (to, from) = (
+                    r.query("addParents").unwrap(),
+                    r.query("removeParents").unwrap(),
+                );
+                assert!(mine(&g, &to), "move into another account's folder");
+                let f = g.files.get_mut(&id_of(path)).unwrap();
+                f.parents.retain(|p| *p != from);
+                f.parents.push(to);
+                json_reply(200, json!({"id": id_of(path)}))
             }
             ("PATCH", path) if mine(&g, &id_of(path)) => {
                 let f = g.files.get_mut(&id_of(path)).unwrap();
@@ -604,10 +626,10 @@ fn google_create_store_view_unlock_elsewhere_delete() {
     let names = e.google.names("g-alice");
     assert_eq!(
         names.len(),
-        6,
-        "folder + vault.sv + index + 3 documents: {names:?}"
+        7,
+        "folder + Images folder + vault.sv + index + 3 documents: {names:?}"
     );
-    for n in ["SecureVault AI", "vault.sv", "index.sv"] {
+    for n in ["SecureVault AI", "Images", "vault.sv", "index.sv"] {
         assert!(names.contains(&n.to_string()), "{n} missing: {names:?}");
     }
 
@@ -680,7 +702,7 @@ fn google_create_store_view_unlock_elsewhere_delete() {
     assert_eq!(p.index_records(), 2); // the deleted document's records are rewritten away
     assert_eq!(
         e.google.names("g-alice").len(),
-        5,
+        6,
         "the .sve file is gone from Drive"
     );
     assert_eq!(p.ask("aaaa?", "m").unwrap().sources[0].name, "report.docx");
@@ -1030,6 +1052,46 @@ fn images_are_stored_previewed_and_found_by_name() {
         d.thumb,
         v.docs().iter().find(|d| d.doc_id == beach).unwrap().thumb
     );
+
+    // Drive: images in the "Images" subfolder, documents beside the index
+    let parent_of = |name: &str| {
+        let g = e.google.state.lock().unwrap();
+        let f = g.files.values().find(|f| f.name == name).unwrap();
+        g.files[&f.parents[0]].name.clone()
+    };
+    assert_eq!(parent_of(&format!("{beach}.sve")), "Images");
+    let notes = v
+        .docs()
+        .iter()
+        .find(|d| d.name == "notes.txt")
+        .unwrap()
+        .doc_id
+        .clone();
+    assert_eq!(parent_of(&format!("{notes}.sve")), "SecureVault AI");
+
+    // an image an earlier version left in the vault folder is moved on the next sync
+    let broken = bad.doc.doc_id;
+    {
+        let mut g = e.google.state.lock().unwrap();
+        let root = g
+            .files
+            .iter()
+            .find(|(_, f)| f.name == "SecureVault AI")
+            .unwrap()
+            .0
+            .clone();
+        let f = g
+            .files
+            .values_mut()
+            .find(|f| f.name == format!("{broken}.sve"))
+            .unwrap();
+        f.parents = vec![root];
+    }
+    assert_eq!(parent_of(&format!("{broken}.sve")), "SecureVault AI");
+    v.refresh().unwrap();
+    assert_eq!(parent_of(&format!("{broken}.sve")), "Images");
+    assert!(v.warnings.is_empty(), "{:?}", v.warnings);
+    assert_eq!(&*v.read(&broken, &quiet).unwrap().2, b"not a jpeg");
 
     v.delete(&beach, &quiet).unwrap();
     assert_eq!(v.search_images("").unwrap().len(), 1);

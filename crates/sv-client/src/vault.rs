@@ -54,6 +54,8 @@ const MAX_BUNDLE: u64 = 64 * 1024;
 #[cfg(windows)]
 const KEYRING_SERVICE: &str = "SecureVault AI";
 const BUNDLE_NAME: &str = "vault.sv";
+/// Subfolder of the vault folder for images (only to keep Drive tidy: names stay random ids).
+const IMAGES_FOLDER: &str = "Images";
 const INDEX_NAME: &str = "index.sv";
 const DOC_SUFFIX: &str = ".sve";
 const MAX_PROFILE_FIELD: usize = 200;
@@ -320,6 +322,10 @@ pub struct Vault {
     meta_key: MetaKey,
     /// doc_id → its `.sve` file in Drive.
     files: HashMap<String, DriveFile>,
+    /// Documents whose `.sve` is in the vault folder itself (images there are moved to Images).
+    in_root: std::collections::HashSet<String>,
+    /// The Images subfolder, once it exists.
+    images_folder: Option<String>,
     index_file: Option<DriveFile>,
     docs: Vec<DocInfo>,
     wk_docs: HashMap<String, String>,
@@ -546,6 +552,8 @@ impl Session {
             account_id,
             amk,
             files: HashMap::new(),
+            in_root: Default::default(),
+            images_folder: None,
             index_file: None,
             docs: Vec::new(),
             wk_docs: HashMap::new(),
@@ -747,10 +755,15 @@ impl Vault {
     /// List the Drive folder: remembers the `.sve` files and the index file.
     fn list_drive(&mut self, tok: &str) -> Result<()> {
         let list = self.s.drive.list(tok, &self.folder)?;
-        self.files = list
-            .iter()
-            .filter_map(|f| Some((f.name.strip_suffix(DOC_SUFFIX)?.to_string(), f.clone())))
-            .collect();
+        let subs = self.s.drive.subfolders(tok, &self.folder, IMAGES_FOLDER)?;
+        let mut images = Vec::new();
+        for sub in &subs {
+            images.extend(self.s.drive.list(tok, sub)?);
+        }
+        let doc = |f: &DriveFile| Some((f.name.strip_suffix(DOC_SUFFIX)?.to_string(), f.clone()));
+        self.in_root = list.iter().filter_map(doc).map(|(id, _)| id).collect();
+        self.files = list.iter().chain(&images).filter_map(doc).collect();
+        self.images_folder = subs.into_iter().next();
         let mut idx: Vec<DriveFile> = list.into_iter().filter(|f| f.name == INDEX_NAME).collect();
         idx.sort_by_key(|f| std::cmp::Reverse(f.size));
         if idx.len() > 1 {
@@ -846,6 +859,10 @@ impl Vault {
         let log = self.sync_index(&tok)?;
         self.load_index(&log);
         self.maybe_compact(&tok);
+        if let Err(e) = self.tidy_images(&tok) {
+            self.warnings
+                .push(format!("could not move images into the Images folder: {e}"));
+        }
         Ok(())
     }
 
@@ -1096,9 +1113,14 @@ impl Vault {
 
         // 3. upload the document; its record goes into the index in `commit_add`
         let tok = self.s.tok()?;
+        let folder = if Kind::of(name) == Kind::Image {
+            self.images_folder(&tok)?
+        } else {
+            self.folder.clone()
+        };
         let file = self.s.drive.create(
             &tok,
-            &self.folder,
+            &folder,
             &format!("{id}{DOC_SUFFIX}"),
             &doc_env,
             &|p| progress("uploading", Some(p)),
@@ -1313,6 +1335,43 @@ impl Vault {
         } else {
             rag::EMBED_MODEL
         }
+    }
+
+    /// The Images subfolder's id, made on first use.
+    fn images_folder(&self, tok: &str) -> Result<String> {
+        if let Some(f) = &self.images_folder {
+            return Ok(f.clone());
+        }
+        let found = self.s.drive.subfolders(tok, &self.folder, IMAGES_FOLDER)?;
+        match found.into_iter().next() {
+            Some(f) => Ok(f),
+            None => self
+                .s
+                .drive
+                .create_subfolder(tok, &self.folder, IMAGES_FOLDER),
+        }
+    }
+
+    /// Images stored in the vault folder itself (by earlier versions) move into Images.
+    fn tidy_images(&mut self, tok: &str) -> Result<()> {
+        let loose: Vec<String> = self
+            .docs
+            .iter()
+            .filter(|d| d.kind == "image" && self.in_root.contains(&d.doc_id))
+            .map(|d| d.doc_id.clone())
+            .collect();
+        if loose.is_empty() {
+            return Ok(());
+        }
+        let to = self.images_folder(tok)?;
+        for id in loose {
+            if let Some(f) = self.files.get(&id) {
+                self.s.drive.move_file(tok, &f.id, &self.folder, &to)?;
+                self.in_root.remove(&id);
+            }
+        }
+        self.images_folder = Some(to);
+        Ok(())
     }
 
     /// Records in the account index, including delete markers (tests and diagnostics).

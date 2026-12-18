@@ -24,7 +24,8 @@ choose **More info**, then **Run anyway**. See the [code signing policy](https:/
   only).
 - **Storage:** a "SecureVault AI" folder in the user's Drive (`drive.file` scope) holds
   `vault.sv` (wrapped key and encrypted profile), one `<id>.sve` per document (AES-256-GCM),
-  and `index.sv`, an encrypted index of document text and embeddings.
+  and `index.sv`, an encrypted index of document text and embeddings. Images go in an
+  `Images` subfolder, also as `<id>.sve`.
 - **Delete:** deleting a document removes its `.sve` from Drive permanently, rewrites the
   index without its text and embeddings, deletes Drive's older revisions of the index, and
   overwrites the local copy.
