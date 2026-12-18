@@ -33,17 +33,16 @@
     <h1>Code signing policy</h1>
     <p class="updated">Effective 18 December 2026</p>
 
-    <p>Free code signing provided by <a href="https://about.signpath.io">SignPath.io</a>, certificate by
-      <a href="https://signpath.org">SignPath Foundation</a>.</p>
-    <p class="limited"><b>Status:</b> SecureVault AI has applied to SignPath Foundation for code signing. Releases up to and
-      including version 0.1.8 are not signed, so Windows may warn that the publisher is unknown.</p>
+    <p>This page explains how SecureVault AI releases are built, who approves them, and how they will be signed.</p>
+    <p class="limited"><b>Status:</b> releases are not code-signed yet, so Windows may warn that the publisher is unknown.
+      Code signing is planned. This page will name the signer once signed releases are available.</p>
 
-    <h2>What is signed</h2>
+    <h2>What will be signed</h2>
     <ul>
       <li>The Windows installer (<code>SecureVault.AI_&lt;version&gt;_x64-setup.exe</code>) and the SecureVault AI program inside it.</li>
-      <li>Only files built from this project's own source code are signed. Nothing from other projects is signed under
-        this certificate.</li>
-      <li>The Android app is signed separately with the project's own Android signing key, not with this certificate.</li>
+      <li>Only files built from this project's own source code will be signed. Nothing from other projects will be signed
+        with the project's certificate.</li>
+      <li>The Android app is signed separately with the project's own Android signing key, not with the Windows certificate.</li>
     </ul>
 
     <h2>How releases are built</h2>
@@ -51,7 +50,7 @@
       <li>Every release is built from the public <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub repository</a>
         by GitHub Actions, on GitHub-hosted machines, from a version tag. No release is built or signed on a personal computer.</li>
       <li>The build compiles everything from source, including the built-in AI engine (llama.cpp).</li>
-      <li>Each signing request is approved by hand before the release is published.</li>
+      <li>Once signing is in place, each release will be approved by hand before it is signed and published.</li>
       <li>If WebView2 is missing, the installer downloads Microsoft's own WebView2 installer, which Microsoft signs.</li>
     </ul>
 
@@ -64,7 +63,7 @@
       </tbody>
     </table>
     <p>Changes from anyone outside the team arrive as pull requests and are reviewed by a committer before they are merged.
-      Team members use multi-factor authentication for GitHub and SignPath.</p>
+      Team members use multi-factor authentication for GitHub.</p>
 
     <h2>Privacy</h2>
     <p>This program will not transfer any information to other networked systems unless specifically requested by the user
@@ -73,7 +72,7 @@
 
     <h2>Checking a signature</h2>
     <p>Once releases are signed, right-click the downloaded installer, choose <b>Properties</b>, then the
-      <b>Digital Signatures</b> tab. The signer should be SignPath Foundation. If a SecureVault AI installer is signed by
+      <b>Digital Signatures</b> tab. The signer will be the one named on this page. If a SecureVault AI installer is signed by
       anyone else, or a signed file looks wrong, please report it by email (see the <a href="contact.html">contact page</a>).</p>
   </article>
 </main>
