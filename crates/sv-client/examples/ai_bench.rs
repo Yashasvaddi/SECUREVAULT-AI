@@ -1,6 +1,6 @@
 //! Speed and answer quality of the built-in AI on made-up documents with known answers.
 //!
-//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [pass=5] [only=short]
+//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [pass=5] [only=short] [sys=other system prompt]
 //!
 //! `old` sends the prompt the app sent before excerpts were joined. Set GGML_DISABLE_VULKAN=1 to
 //! measure the CPU on a PC. Prints one line per question, then the totals.
@@ -93,7 +93,8 @@ fn main() {
             None => ctx,
         };
         let prompt = rag::build_prompt(&ctx.iter().map(String::as_str).collect::<Vec<_>>(), q);
-        let (a, t) = local_ai::chat(&chat, SYSTEM, &prompt, &mut |_| true).unwrap();
+        let (a, t) =
+            local_ai::chat(&chat, opt("sys").unwrap_or(SYSTEM), &prompt, &mut |_| true).unwrap();
         let total = at.elapsed().as_secs_f64() * 1e3;
         cpu.clone_from(&t.cpu);
         let low = a.to_lowercase();

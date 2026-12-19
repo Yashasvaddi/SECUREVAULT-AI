@@ -2,7 +2,7 @@
 //! The app ships without models; `download` fetches them once, pinned by size + SHA-256.
 //!
 //! Embeddings: nomic-embed-text v1.5 (Q8_0), on every device so vectors match across them.
-//! Chat: Qwen3-4B-Instruct-2507 (Q4_K_M) on desktop; Qwen3-1.7B (Q4_K_M) on Android, where
+//! Chat: Qwen3-4B-Instruct-2507 (Q4_K_M) on desktop; Qwen3-1.7B (Q4_0) on Android, where
 //! memory is tight. All Apache-2.0.
 
 use std::collections::HashMap;
@@ -54,14 +54,17 @@ pub const CHAT: ModelFile = ModelFile {
 #[cfg(target_os = "android")]
 pub const CHAT: ModelFile = PHONE_CHAT;
 
-/// The Android chat model (also compiled on desktop so its pin is tested everywhere).
+/// The Android chat model. Q4_0 because ARM processors read it about 1.4x faster than Q4_K_M, with
+/// the same accuracy in `bench/` (also compiled on desktop so its pin is tested everywhere).
 pub const PHONE_CHAT: ModelFile = ModelFile {
     label: "Qwen3 1.7B",
-    file: "Qwen3-1.7B-Q4_K_M.gguf",
-    url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_K_M.gguf",
-    size: 1_107_409_472,
-    sha256: "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+    file: "Qwen3-1.7B-Q4_0.gguf",
+    url: "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222/Qwen3-1.7B-Q4_0.gguf",
+    size: 1_056_782_912,
+    sha256: "c876f159707a4e4f70e045106c69db15bfc935a4981706fd4f65c6e7ea1e81c5",
 };
+/// What `PHONE_CHAT` was until version 0.1.9: deleted when its replacement is downloaded.
+const OLD_PHONE_CHAT: &str = "Qwen3-1.7B-Q4_K_M.gguf";
 
 /// The optional fast Android chat model: about 3x quicker than 1.7B, weaker answers.
 pub const PHONE_FAST: ModelFile = ModelFile {
@@ -195,6 +198,11 @@ pub fn ready(dir: &Path, m: &ModelFile) -> bool {
 /// A lost connection is picked up again where it stopped: Android cuts an app's network while
 /// another app is in front. Gives up after three minutes in which nothing arrived.
 pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
+    if m.file == PHONE_CHAT.file {
+        // over 1 GB that nothing uses any more; make room first
+        let _ = fs::remove_file(dir.join(OLD_PHONE_CHAT));
+        let _ = fs::remove_file(dir.join(format!("{OLD_PHONE_CHAT}.part")));
+    }
     let part = dir.join(format!("{}.part", m.file));
     let have = || fs::metadata(&part).map_or(0, |md| md.len());
     let (mut last, mut since) = (have(), Instant::now());

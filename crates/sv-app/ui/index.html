@@ -140,7 +140,10 @@
       <span id="ai-text"></span>
       <button class="btn small" id="ai-open" type="button">Open Profile</button>
     </div>
-    <p class="banner" id="msg" role="alert" hidden></p>
+    <div class="banner" id="msg" role="alert" hidden>
+      <span id="msg-text"></span>
+      <button class="icon-btn" id="msg-x" type="button" aria-label="Close this message">✕</button>
+    </div>
 
     <!-- Ask -->
     <section class="view" id="view-chat">
@@ -249,6 +252,7 @@
   </div>
   <pre id="viewer-text" hidden></pre>
   <iframe id="viewer-pdf" title="PDF preview" hidden></iframe>
+  <div id="viewer-pages" hidden></div>
   <div id="viewer-img" hidden><img alt=""></div>
 </dialog>
 

@@ -210,6 +210,9 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 /* banners */
 .banner { padding: 12px 16px; border-radius: 14px; margin-bottom: 14px; white-space: pre-wrap; font-size: .88rem; backdrop-filter: var(--blur);
   background: rgba(255,240,240,.75); border: 1px solid rgba(198,40,40,.22); color: #9f1d1d; animation: rise .35s var(--ease) both; }
+#msg:not([hidden]) { display: flex; align-items: flex-start; gap: 10px; }
+#msg-text { flex: 1; min-width: 0; max-height: 8.5em; overflow-y: auto; overflow-wrap: anywhere; }
+#msg-x { flex: none; margin: -6px -8px -6px 0; }
 .banner.info { background: rgba(255,255,255,.65); border-color: var(--edge); color: var(--ink-2); box-shadow: 0 10px 24px -18px rgba(20,60,120,.5); }
 .banner.ok { background: rgba(240,253,244,.8); border-color: rgba(21,128,61,.22); color: #14532d; }
 .ai-setup { display: flex; align-items: center; justify-content: space-between; gap: 16px; white-space: normal; }
@@ -237,8 +240,10 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 .source { display: flex; justify-content: space-between; gap: 10px; align-items: center; font-size: .8rem; padding: 5px 5px 5px 12px;
   border-radius: 11px; background: rgba(255,255,255,.6); border: 1px solid var(--line); }
 .source span { color: var(--ink-2); }
-.composer { display: grid; grid-template-columns: 190px 1fr auto; gap: 8px; align-items: center; padding: 7px; border-radius: 24px; }
-.composer select { border-radius: 17px; padding: 10px 30px 10px 12px; font-size: .83rem; }
+.composer { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 7px; border-radius: 24px; }
+/* The model picker: a small round button that opens the list of models. */
+.composer select { width: 42px; height: 42px; padding: 0; border-radius: 50%; color: transparent; font-size: .83rem; background-position: center; background-size: 20px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%230b1220' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='6.5' y='6.5' width='11' height='11' rx='2.5'/%3E%3Cpath d='M10 3.5v3M14 3.5v3M10 17.5v3M14 17.5v3M3.5 10h3M3.5 14h3M17.5 10h3M17.5 14h3'/%3E%3C/svg%3E"); }
 .composer textarea { resize: none; min-height: 42px; max-height: 200px; border: 0; background: transparent; box-shadow: none; padding: 10px 8px; }
 .composer textarea:focus { box-shadow: none; background: transparent; }
 .send { width: 42px; height: 42px; border-radius: 50%; border: 0; background: var(--solid); cursor: pointer; display: grid; place-items: center;
@@ -316,6 +321,9 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
 .viewer-head { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-bottom: 1px solid var(--line); gap: 12px; position: relative; }
 .viewer-head h2 { font-size: .95rem; word-break: break-all; }
 #viewer-text { flex: 1; overflow: auto; padding: 22px; white-space: pre-wrap; font: .88rem/1.65 ui-monospace, "Cascadia Code", Consolas, monospace; position: relative; }
+#viewer-pages { flex: 1; min-height: 0; overflow: auto; background: #e2e8f0; position: relative; }
+#viewer-pages canvas { display: block; width: 100%; height: auto; margin: 0 0 8px; background: #fff; }
+#viewer-pages.zoom canvas { width: 200%; }
 #viewer-pdf { flex: 1; border: 0; width: 100%; background: #fff; position: relative; }
 
 /* AI choice */
@@ -424,9 +432,7 @@ html.mobile { background: #e9e8f8; }
 .mobile .folders .btn { flex: none; } .mobile .folders .ghost { order: -1; } /* in view, not past the last folder */
 .mobile .shot .row { flex-wrap: nowrap; }
 .mobile .shot .row .btn { padding: 8px 4px; }
-/* No Ollama on a phone: the built-in model is the only engine, so no picker or switch. */
-.mobile .composer { grid-template-columns: 1fr auto; }
-.mobile .composer select { grid-column: 1 / -1; }
+/* No Ollama on a phone: the built-in models are the only engine, so no switch. */
 .mobile .choice[data-mode="ollama"], .mobile .segmented { display: none; }
 .mobile .choices { grid-template-columns: 1fr; }
 .mobile .ollama-only { display: none; }

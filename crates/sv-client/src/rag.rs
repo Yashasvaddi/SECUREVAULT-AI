@@ -1,5 +1,5 @@
 //! Local RAG salvaged from the old MPR6 code (`final_try/js/rag.js`, `embedding.js`):
-//! 300-word chunks with 50-word overlap, cosine top-5 (3 on phones), the same grounded prompt.
+//! 300-word chunks with 50-word overlap, cosine top-5, the same grounded prompt.
 //! Embeddings and chat come from the built-in model (`local_ai`) or a loopback-only Ollama.
 
 use std::time::Duration;
@@ -11,15 +11,14 @@ use crate::{Result, err, is_loopback, split_origin};
 
 pub const CHUNK_WORDS: usize = 300;
 pub const CHUNK_OVERLAP: usize = 50;
-/// Excerpts per question. Phones read about 100 tokens a second, so they get fewer: in `bench/`
-/// three answer as well as five with 40% less to read, while two start to miss answers.
-pub const TOP_K: usize = if cfg!(target_os = "android") { 3 } else { 5 };
+/// Excerpts per question.
+pub const TOP_K: usize = 5;
 /// Length of the passages that `closest_passages` chooses from.
 const PASSAGE_WORDS: usize = 60;
-/// Phones send only this many passages of those excerpts: 60% less to read again, with the same
-/// accuracy in `bench/` (within one question in 47); three or four lose answers.
+/// Phones read only 70 to 100 tokens a second, so they send only this many passages of those
+/// excerpts: in `bench/` eight answer 46 of 47 questions, as well as whole excerpts; six, 44.
 pub const PASSAGES: Option<usize> = if cfg!(target_os = "android") {
-    Some(6)
+    Some(8)
 } else {
     None
 };
@@ -29,7 +28,12 @@ pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
 /// How long Ollama keeps the chat model loaded after a question (its default is 5 minutes,
 /// after which the next answer waits 10-30 s for a reload).
 pub const KEEP_ALIVE: &str = "30m";
-pub(crate) const SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'.";
+/// The phone's small model tends to stop at the first thing that fits, so it is told not to.
+pub(crate) const SYSTEM_PROMPT: &str = if cfg!(target_os = "android") {
+    "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'. If several things in the context answer the question, name every one of them."
+} else {
+    "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'."
+};
 
 /// Split text into overlapping word windows.
 pub fn chunk(text: &str) -> Vec<String> {

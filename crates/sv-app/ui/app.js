@@ -37,8 +37,9 @@ $("w-close").onclick = () => win.close();
 // ---------------------------------------------------------------- helpers
 function say(text, ok = false) {
   const m = $("msg");
-  m.textContent = text; m.className = ok ? "banner ok" : "banner"; m.hidden = !text;
+  $("msg-text").textContent = text; m.className = ok ? "banner ok" : "banner"; m.hidden = !text;
 }
+$("msg-x").onclick = () => say("");
 function authNote(text) { $("auth-note").textContent = text; $("auth-note").hidden = !text; }
 
 // Run a command with a button disabled; errors go to `onErr` (the banner by default).
@@ -403,13 +404,18 @@ async function loadModels() {
   const pickable = (v) => v && [...sel.options].some((o) => o.value === v && !o.disabled);
   const pick = [ai.model, mode === "builtin" ? ready[0]?.id : null].find(pickable);
   if (pick) sel.value = pick;
-  sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
+  modelTitle();
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
   aiReady = canSearch && canAnswer;
   if (aiReady) warm();
 }
 let aiReady = false;
+// The picker is only an icon next to the question box: its name says which model is in use.
+function modelTitle() {
+  const name = $("model").selectedOptions[0]?.textContent || "none";
+  $("model").title = `Model: ${name}`; $("model").setAttribute("aria-label", `Model: ${name}`);
+}
 // Load the models in the background, so the first question does not wait for them.
 function warm() { invoke("ai_warm", { model: $("model").value }).catch(() => {}); }
 // A phone in the background gives the model's memory back, and loads it again on return.
@@ -417,8 +423,18 @@ if (phone) document.addEventListener("visibilitychange", () => {
   if (!aiReady) return;
   if (document.hidden) invoke("ai_rest").catch(() => {}); else warm();
 });
+// Android moves an idle model out of fast memory within seconds, and the next question waits for
+// it to come back. Fetch it as soon as the user starts on a question.
+let lastAi = 0;
+function fetchModel() {
+  if (!aiReady || asking || Date.now() - lastAi < 10000) return;
+  lastAi = Date.now();
+  warm();
+}
+if (phone) for (const ev of ["focus", "input"]) $("form-ask").question.addEventListener(ev, fetchModel);
 $("model").addEventListener("change", () => {
   invoke("set_ai_model", { model: $("model").value }).catch(() => {});
+  modelTitle();
   warm();
 });
 
@@ -470,7 +486,12 @@ async function addFiles(btn, images = false) {
     const t = startTask("upload");
     try { results = await invoke("add_files", { task: t.id, images, folder: images ? imgFolder : null }); } finally { endTask(t); }
     if (!results.length && !t.cancelled) return;
-    const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.name}${r.message ? ": " + r.message : ": encrypted, embedded and uploaded"}`);
+    // One line however many files; only the ones with something to say are named, three at most.
+    const done = results.filter((r) => r.ok), notes = results.filter((r) => r.message);
+    const what = done.length === 1 ? done[0].name : `${done.length} ${images ? "images" : "files"}`;
+    const lines = done.length ? [`✓ ${what} uploaded`] : [];
+    lines.push(...notes.slice(0, 3).map((r) => `${r.ok ? "•" : "✗"} ${r.name}: ${r.message}`));
+    if (notes.length > 3) lines.push(`and ${notes.length - 3} more like this`);
     if (t.cancelled) lines.push("Upload cancelled: the remaining files were not added.");
     say(lines.join("\n"), results.every((r) => r.ok && !r.message));
     renderFiles(await invoke("list"));
@@ -684,6 +705,41 @@ $("form-img-search").q.addEventListener("input", () => { clearTimeout(imgTimer);
 $("form-img-search").addEventListener("submit", (e) => { e.preventDefault(); clearTimeout(imgTimer); searchImages(); });
 
 let pdfUrl = null;
+// Phones: Android's web view cannot show a PDF, so PDF.js draws it. Pages are drawn as they
+// come near the screen and dropped again when far away, to keep long documents out of memory.
+let pdfPages = null; // { task, seen }
+async function showPages(data) {
+  const box = $("viewer-pages");
+  const open = pdfPages = {};
+  const at = new URL("pdfjs/", location.href).href;
+  const lib = await import(at + "pdf.min.mjs");
+  lib.GlobalWorkerOptions.workerSrc = at + "pdf.worker.min.mjs";
+  if (pdfPages !== open) return;
+  open.task = lib.getDocument({ data, wasmUrl: at, useWasm: false });
+  const pdf = await open.task.promise;
+  if (pdfPages !== open) return; // closed meanwhile
+  const first = (await pdf.getPage(1)).getViewport({ scale: 1 });
+  const draw = async (c) => {
+    const page = await pdf.getPage(+c.dataset.page);
+    if (pdfPages !== open || !c.near || c.job) return;
+    const one = page.getViewport({ scale: 1 });
+    const view = page.getViewport({ scale: (box.clientWidth * Math.min(devicePixelRatio, 3)) / one.width });
+    c.width = view.width; c.height = view.height; c.style.aspectRatio = `${one.width} / ${one.height}`;
+    c.job = page.render({ canvas: c, viewport: view });
+    await c.job.promise.catch((e) => { if (e.name !== "RenderingCancelledException") throw e; }); // scrolled away
+  };
+  open.seen = new IntersectionObserver((es) => es.forEach(({ target: c, isIntersecting }) => {
+    c.near = isIntersecting;
+    if (c.near) draw(c).catch((e) => say(`Page ${c.dataset.page} could not be shown: ${e.message || e}`));
+    else if (c.job) { c.job.cancel(); c.job = null; c.width = c.height = 0; }
+  }), { root: box, rootMargin: "100%" });
+  for (let n = 1; n <= pdf.numPages; n++) {
+    const c = el("canvas"); c.dataset.page = n; c.style.aspectRatio = `${first.width} / ${first.height}`;
+    c.setAttribute("role", "img"); c.setAttribute("aria-label", `Page ${n} of ${pdf.numPages}`);
+    box.append(c); open.seen.observe(c);
+  }
+}
+$("viewer-pages").onclick = (e) => e.currentTarget.classList.toggle("zoom"); // tap: twice as large
 async function openDoc(docId, btn) {
   const t = startTask("read", (docs.find((d) => d.doc_id === docId) || {}).name || "", true);
   const r = await run(btn, "Decrypting…", () => invoke("view", { docId, task: t.id }), (e) => t.cancelled || say(e));
@@ -691,14 +747,15 @@ async function openDoc(docId, btn) {
   if (!r || t.cancelled) return;
   $("viewer-title").textContent = r.name;
   const txt = $("viewer-text"), pdf = $("viewer-pdf"), img = $("viewer-img");
-  img.hidden = !r.image_b64;
+  img.hidden = !r.image_b64; $("viewer-pages").hidden = !(phone && r.pdf_b64);
   if (r.image_b64) {
     img.firstElementChild.src = `data:${r.mime};base64,${r.image_b64}`; img.firstElementChild.alt = r.name;
     txt.hidden = true; pdf.hidden = true;
   } else if (r.pdf_b64) {
     const bytes = Uint8Array.from(atob(r.pdf_b64), (c) => c.charCodeAt(0));
-    pdfUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
-    pdf.src = pdfUrl; pdf.hidden = false; txt.hidden = true;
+    txt.hidden = true; pdf.hidden = phone;
+    if (phone) showPages(bytes).catch((e) => { if (!pdfPages) return; closeViewer(); say(`This PDF could not be shown: ${e.message || e}`); });
+    else pdf.src = pdfUrl = URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }));
   } else {
     txt.textContent = r.text; txt.hidden = false; pdf.hidden = true;
   }
@@ -708,6 +765,8 @@ function closeViewer() {
   $("viewer").close();
   $("viewer-text").textContent = ""; $("viewer-pdf").src = "about:blank";
   $("viewer-img").firstElementChild.removeAttribute("src");
+  pdfPages?.seen?.disconnect(); pdfPages?.task?.destroy(); pdfPages = null;
+  $("viewer-pages").replaceChildren(); $("viewer-pages").classList.remove("zoom");
   if (pdfUrl) { URL.revokeObjectURL(pdfUrl); pdfUrl = null; }
 }
 $("viewer-close").onclick = closeViewer;
@@ -775,7 +834,7 @@ $("form-ask").addEventListener("submit", (e) => {
     if (a.sources.length) m.append(src);
     thinking.replaceWith(m);
     if (follow) chat.scrollTop = chat.scrollHeight;
-  }, (err) => thinking.replaceWith(agentMsg("Error: " + err))).finally(() => { asking = null; });
+  }, (err) => thinking.replaceWith(agentMsg("Error: " + err))).finally(() => { asking = null; lastAi = Date.now(); });
   chat.scrollTop = chat.scrollHeight;
 });
 $("form-ask").question.addEventListener("keydown", (e) => {
