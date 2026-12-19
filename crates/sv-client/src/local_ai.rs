@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{LlamaContextParams, LlamaPoolingType};
@@ -22,7 +22,7 @@ use llama_cpp_2::model::{LlamaChatMessage, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Result, err};
+use crate::{Error, NETWORK_ERROR, Result, err};
 
 /// One downloadable model file, pinned to a repository commit, size and hash.
 #[derive(Debug, Clone, Copy)]
@@ -141,7 +141,32 @@ pub fn ready(dir: &Path, m: &ModelFile) -> bool {
 }
 
 /// Download `m` into `dir`, resuming a partial `.part` file. `progress(done, total)`.
+/// A lost connection is picked up again where it stopped: Android cuts an app's network while
+/// another app is in front. Gives up after three minutes in which nothing arrived.
 pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
+    let part = dir.join(format!("{}.part", m.file));
+    let have = || fs::metadata(&part).map_or(0, |md| md.len());
+    let (mut last, mut since) = (have(), Instant::now());
+    loop {
+        match fetch(dir, m, progress) {
+            Err(e) if e.0.starts_with(NETWORK_ERROR) => {
+                if have() > last {
+                    (last, since) = (have(), Instant::now());
+                }
+                if since.elapsed() > Duration::from_secs(180) {
+                    return err(
+                        "the model download lost its internet connection: press Download again to continue where it stopped",
+                    );
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// One connection's worth of `download`.
+fn fetch(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Result<PathBuf> {
     let dest = path(dir, m);
     if ready(dir, m) {
         return Ok(dest);
@@ -164,11 +189,7 @@ pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Resul
         if have > 0 {
             req = req.header("Range", format!("bytes={have}-"));
         }
-        let mut resp = req.call().map_err(|e| {
-            Error(format!(
-                "model download failed ({e}): check the internet connection"
-            ))
-        })?;
+        let mut resp = req.call()?;
         let mut out = match resp.status().as_u16() {
             206 => OpenOptions::new().append(true).open(&part)?,
             200 => {
@@ -185,7 +206,9 @@ pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Resul
         let mut buf = vec![0u8; 1 << 20];
         let mut last = u64::MAX;
         loop {
-            let n = body.read(&mut buf)?;
+            let n = body
+                .read(&mut buf)
+                .map_err(|e| Error(format!("{NETWORK_ERROR}{e}")))?;
             if n == 0 {
                 break;
             }
@@ -204,7 +227,7 @@ pub fn download(dir: &Path, m: &ModelFile, progress: &dyn Fn(u64, u64)) -> Resul
         }
         out.sync_all()?;
         if have != m.size {
-            return err("model download was interrupted: try again to resume");
+            return err(format!("{NETWORK_ERROR}the model download was interrupted"));
         }
     }
     if !sha256_matches(&part, m.sha256)? {
@@ -634,6 +657,41 @@ mod tests {
         assert!(!ready(&dir, &ModelFile { size: 4, ..m }));
         // already present: no network
         assert_eq!(download(&dir, &m, &|_, _| ()).unwrap(), f);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn download_resumes_after_a_lost_connection() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/m", l.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            for reply in [
+                "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na", // cut off after 1 of 3 bytes
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: 2\r\n\r\nbc",
+            ] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut buf = [0; 2048];
+                let n = s.read(&mut buf).unwrap();
+                let resumed = String::from_utf8_lossy(&buf[..n])
+                    .to_lowercase()
+                    .contains("range: bytes=1-");
+                assert_eq!(resumed, reply.contains("206"));
+                s.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("sv-dl-{}", std::process::id()));
+        let m = ModelFile {
+            file: "m",
+            url: Box::leak(url.into_boxed_str()),
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+            ..EMBED
+        };
+        assert_eq!(
+            fs::read(download(&dir, &m, &|_, _| ()).unwrap()).unwrap(),
+            b"abc"
+        );
+        server.join().unwrap();
         fs::remove_dir_all(&dir).unwrap();
     }
 
