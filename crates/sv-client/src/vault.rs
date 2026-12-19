@@ -22,7 +22,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64ct::{Base64, Encoding};
@@ -180,6 +180,37 @@ fn remember_forget(account_id: &str) {
 struct EmbChunk {
     text: String,
     vec: Vec<f32>,
+    /// The vectors of `rag::chunk_passages(text)`, made once at upload so a phone does not make
+    /// them for every question (`pack`). Absent in older records, and ignored by older versions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    passages: Vec<String>,
+}
+
+/// A vector in 8 bits per number, base64: 1 KB in the index instead of about 8 as JSON numbers.
+/// Its scale is lost, which `rag::cosine` does not use.
+fn pack(v: &[f32]) -> String {
+    let max = v.iter().fold(1e-12f32, |m, x| m.max(x.abs()));
+    let bytes: Vec<u8> = v
+        .iter()
+        .map(|x| ((x / max * 127.0).round() as i8).cast_unsigned())
+        .collect();
+    b64(&bytes)
+}
+
+fn unpack(s: &str) -> Result<Vec<f32>> {
+    Ok(unb64(s)?
+        .into_iter()
+        .map(|b| f32::from(b.cast_signed()))
+        .collect())
+}
+
+/// A chunk's stored passage vectors; empty when there are none, or not one for each passage.
+fn stored_passages(c: &EmbChunk) -> OnceLock<Vec<Vec<f32>>> {
+    let vecs: Result<Vec<_>> = c.passages.iter().map(|p| unpack(p)).collect();
+    match vecs {
+        Ok(v) if !v.is_empty() && v.len() == rag::chunk_passages(&c.text).len() => v.into(),
+        _ => OnceLock::new(),
+    }
 }
 
 /// Plaintext of an add record: the document's metadata, its wrapped key and its chunks.
@@ -260,6 +291,8 @@ struct Chunk {
     doc: Uuid,
     text: String,
     vec: Vec<f32>,
+    /// The vectors of its passages: from the index, or made by the first question to need them.
+    passages: OnceLock<Vec<Vec<f32>>>,
 }
 
 #[derive(Clone)]
@@ -961,6 +994,7 @@ impl Vault {
                     images.extend(b.image.map(|v| (doc, v)));
                     chunks.extend(b.chunks.into_iter().map(|c| Chunk {
                         doc,
+                        passages: stored_passages(&c),
                         text: c.text,
                         vec: c.vec,
                     }));
@@ -1111,12 +1145,25 @@ impl Vault {
                         note = Some("stored; the document has no text".to_string());
                     } else {
                         progress("embedding", None);
-                        match self.embed("search_document: ", &texts) {
-                            Ok(vecs) => {
+                        let parts: Vec<_> = texts.iter().map(|t| rag::chunk_passages(t)).collect();
+                        let all: Vec<String> = texts
+                            .iter()
+                            .chain(parts.iter().flatten())
+                            .cloned()
+                            .collect();
+                        match self.embed("search_document: ", &all) {
+                            Ok(mut vecs) => {
+                                let mut packed =
+                                    vecs.split_off(texts.len()).into_iter().map(|v| pack(&v));
                                 emb = texts
                                     .into_iter()
                                     .zip(vecs)
-                                    .map(|(text, vec)| EmbChunk { text, vec })
+                                    .zip(&parts)
+                                    .map(|((text, vec), p)| EmbChunk {
+                                        text,
+                                        vec,
+                                        passages: packed.by_ref().take(p.len()).collect(),
+                                    })
                                     .collect();
                             }
                             Err(e) => note = Some(format!("stored but not searchable: {e}")),
@@ -1270,6 +1317,18 @@ impl Vault {
         Ok(())
     }
 
+    /// Make the passage vectors these chunks lack (documents added before version 0.1.10). They
+    /// are kept until the next sync.
+    fn need_passages(&self, chunks: &[usize]) -> Result<()> {
+        for c in chunks.iter().map(|&i| &self.chunks[i]) {
+            if c.passages.get().is_none() {
+                let v = self.embed("search_document: ", &rag::chunk_passages(&c.text))?;
+                let _ = c.passages.set(v); // another question may have been first
+            }
+        }
+        Ok(())
+    }
+
     /// Answer from the best `rag::TOP_K` chunks across all indexed documents. `step` as in `local_ai::chat`
     /// (Ollama's answers arrive whole).
     pub fn ask(
@@ -1290,14 +1349,17 @@ impl Vault {
         let at = Instant::now();
         let hits = rag::top_k(q, self.chunks.iter().map(|c| c.vec.as_slice()), rag::TOP_K);
         let ranked: Vec<usize> = hits.iter().map(|h| h.0).collect();
-        let contexts = rag::excerpts(&ranked, |i| {
-            (self.chunks[i].doc, self.chunks[i].text.clone())
-        });
         let contexts = match rag::PASSAGES {
             Some(n) => {
-                rag::closest_passages(q, &contexts, n, |p| self.embed("search_document: ", p))?
+                self.need_passages(&ranked)?;
+                rag::closest_passages(q, &ranked, n, |i| {
+                    let c = &self.chunks[i];
+                    (c.doc, &c.text, c.passages.get().map_or(&[], Vec::as_slice))
+                })
             }
-            None => contexts,
+            None => rag::excerpts(&ranked, |i| {
+                (self.chunks[i].doc, self.chunks[i].text.clone())
+            }),
         };
         let search_ms = local_ai::ms(at);
         let at = Instant::now();
@@ -1563,4 +1625,28 @@ fn latest(records: &[Record]) -> Vec<(Uuid, usize)> {
         m.insert(r.doc, k);
     }
     m.into_iter().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn passage_vectors_survive_the_index() {
+        let text = vec!["word"; 120].join(" ");
+        let n = rag::chunk_passages(&text).len();
+        let v = [0.5f32, -0.25, 0.1, -0.9];
+        assert!(rag::cosine(&v, &unpack(&pack(&v)).unwrap()) > 0.999);
+        let chunk = |n| EmbChunk {
+            text: text.clone(),
+            vec: v.to_vec(),
+            passages: vec![pack(&v); n],
+        };
+        assert_eq!(stored_passages(&chunk(n)).get().map(Vec::len), Some(n));
+        // an older record, or text split another way: made again when a question needs them
+        assert!(stored_passages(&chunk(0)).get().is_none());
+        assert!(stored_passages(&chunk(n + 1)).get().is_none());
+        let old: EmbChunk = serde_json::from_str(r#"{"text":"a","vec":[1.0]}"#).unwrap();
+        assert!(old.passages.is_empty());
+    }
 }

@@ -48,6 +48,12 @@ fn main() {
     let texts: Vec<String> = chunks.iter().map(|c| c.1.clone()).collect();
     let vecs = local_ai::embed(&embed, "search_document: ", &texts).unwrap();
 
+    let parts: Vec<Vec<Vec<f32>>> = texts
+        .iter()
+        .filter(|_| opt("pass").is_some())
+        .map(|t| local_ai::embed(&embed, "search_document: ", &rag::chunk_passages(t)).unwrap())
+        .collect();
+
     println!(
         "kind\tok\tfound\texcerpts\tload_ms\tembed_ms\tprompt_tok\tread_ms\tfirst_ms\tans_tok\twrite_ms\ttok/s\ttotal_ms\ttemp\tanswer"
     );
@@ -80,15 +86,12 @@ fn main() {
         } else {
             rag::excerpts(&ids, |i| chunks[i].clone())
         };
-        let at2 = Instant::now();
         let ctx = match opt("pass") {
-            Some(n) => rag::closest_passages(&v[0], &ctx, n.parse().unwrap(), |p| {
-                local_ai::embed(&embed, "search_document: ", p)
-            })
-            .unwrap(),
+            Some(n) => rag::closest_passages(&v[0], &ids, n.parse().unwrap(), |i| {
+                (&chunks[i].0, &chunks[i].1, &parts[i])
+            }),
             None => ctx,
         };
-        let embed_ms = embed_ms + at2.elapsed().as_secs_f64() * 1e3;
         let prompt = rag::build_prompt(&ctx.iter().map(String::as_str).collect::<Vec<_>>(), q);
         let (a, t) = local_ai::chat(&chat, SYSTEM, &prompt, &mut |_| true).unwrap();
         let total = at.elapsed().as_secs_f64() * 1e3;

@@ -507,18 +507,26 @@ pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>
     let _fast = OnFastCores::new();
     let gpu = model(file)?;
     let mut cpu = None;
+    let toks: Vec<_> = texts
+        .iter()
+        .map(|t| {
+            let text = format!("{prefix}{t}");
+            let mut toks = gpu.0.vocab().tokenize(text.as_bytes(), true, false);
+            toks.truncate(EMBED_CTX as usize);
+            toks
+        })
+        .collect();
+    // room for the longest text only: a full-size context costs memory and time on phones
+    let room = toks.iter().map(Vec::len).max().unwrap_or(0).max(1) as u32;
     let params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(EMBED_CTX))
-        .with_n_batch(EMBED_CTX)
-        .with_n_ubatch(EMBED_CTX)
+        .with_n_ctx(NonZeroU32::new(room))
+        .with_n_batch(room)
+        .with_n_ubatch(room)
         .with_embeddings(true)
         .with_pooling_type(LlamaPoolingType::Mean);
-    let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
-    let vocab = model.vocab();
+    let (_, mut ctx) = context(file, &gpu, &mut cpu, params)?;
     let mut out = Vec::with_capacity(texts.len());
-    for t in texts {
-        let mut toks = vocab.tokenize(format!("{prefix}{t}").as_bytes(), true, false);
-        toks.truncate(EMBED_CTX as usize);
+    for toks in toks {
         let mut batch = LlamaBatch::new(toks.len(), 1);
         batch.add_sequence(&toks, 0, false).map_err(ai_err)?;
         ctx.clear_kv_cache();

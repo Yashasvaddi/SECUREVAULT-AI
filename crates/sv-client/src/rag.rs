@@ -134,26 +134,48 @@ fn passages(text: &str) -> Vec<String> {
     out
 }
 
-/// Keep only the `keep` passages of `excerpts` closest to the question `q`, in reading order;
-/// neighbours stay joined. `embed` turns passages into vectors comparable with `q`.
-pub fn closest_passages(
+/// A chunk's passages. The words it shares with the chunk before it are split on their own, so
+/// `closest_passages` can leave them out. Their vectors are stored in the index: after changing
+/// how text is split, `vault.rs` must stop using the stored ones.
+pub fn chunk_passages(text: &str) -> Vec<String> {
+    let (shared, rest) = split_shared(text);
+    let mut out = passages(&shared);
+    out.extend(passages(&rest));
+    out
+}
+
+fn split_shared(chunk: &str) -> (String, String) {
+    let words: Vec<&str> = chunk.split_whitespace().collect();
+    let (a, b) = words.split_at(CHUNK_OVERLAP.min(words.len()));
+    (a.join(" "), b.join(" "))
+}
+
+/// The `keep` passages of the chunks `hits` closest to the question `q`, in reading order;
+/// passages that follow each other are joined. `chunk` gives a chunk's document, its text and
+/// the vectors of its `chunk_passages`.
+pub fn closest_passages<'a, D: PartialEq>(
     q: &[f32],
-    excerpts: &[String],
+    hits: &[usize],
     keep: usize,
-    embed: impl FnOnce(&[String]) -> Result<Vec<Vec<f32>>>,
-) -> Result<Vec<String>> {
-    let (mut from, mut all) = (Vec::new(), Vec::new());
-    for (i, e) in excerpts.iter().enumerate() {
-        for p in passages(e) {
-            from.push(i);
-            all.push(p);
+    chunk: impl Fn(usize) -> (D, &'a str, &'a [Vec<f32>]),
+) -> Vec<String> {
+    let mut hits = hits.to_vec();
+    hits.sort_unstable();
+    // each passage, its vector, and whether it carries on from the one before it
+    let mut all: Vec<(String, &[f32], bool)> = Vec::new();
+    for (n, &i) in hits.iter().enumerate() {
+        let (doc, text, vecs) = chunk(i);
+        let follows = n > 0 && hits[n - 1] + 1 == i && chunk(i - 1).0 == doc;
+        let skip = match follows {
+            true => passages(&split_shared(text).0).len(),
+            false => 0,
+        };
+        let ps = chunk_passages(text).into_iter().zip(vecs);
+        for (j, (p, v)) in ps.enumerate().skip(skip) {
+            all.push((p, v, j > skip || follows));
         }
     }
-    if all.len() <= keep {
-        return Ok(excerpts.to_vec());
-    }
-    let vecs = embed(&all)?;
-    let mut best: Vec<usize> = top_k(q, vecs.iter().map(Vec::as_slice), keep)
+    let mut best: Vec<usize> = top_k(q, all.iter().map(|p| p.1), keep)
         .into_iter()
         .map(|h| h.0)
         .collect();
@@ -162,15 +184,15 @@ pub fn closest_passages(
     let mut last = None;
     for i in best {
         match out.last_mut() {
-            Some(o) if last == Some(i - 1) && from[i] == from[i - 1] => {
+            Some(o) if all[i].2 && last == Some(i - 1) => {
                 o.push(' ');
-                o.push_str(&all[i]);
+                o.push_str(&all[i].0);
             }
-            _ => out.push(all[i].clone()),
+            _ => out.push(all[i].0.clone()),
         }
         last = Some(i);
     }
-    Ok(out)
+    out
 }
 
 pub fn build_prompt(contexts: &[&str], question: &str) -> String {
@@ -360,33 +382,42 @@ mod tests {
     #[test]
     fn only_the_closest_passages_are_kept_in_order() {
         let s = |w: &str| format!("{}.", vec![w; 40].join(" ")); // one 40-word sentence
-        let ex = [
-            [s("a"), s("b"), s("c")].join(" "),
-            [s("d"), s("e")].join(" "),
-        ];
-        assert_eq!(passages(&ex[0]), [s("a"), s("b"), s("c")]);
-        // closeness: b, c and e match the question
-        let embed = |p: &[String]| {
-            Ok(p.iter()
-                .map(|p| {
-                    vec![
-                        if p.starts_with(['b', 'c', 'e']) {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                        0.5,
-                    ]
-                })
-                .collect())
-        };
-        let r = closest_passages(&[1.0, 0.0], &ex, 3, embed).unwrap();
-        assert_eq!(r, [[s("b"), s("c")].join(" "), s("e")]);
-        // few passages: everything, without embedding
-        let no = |_: &[String]| err("not needed");
-        assert_eq!(closest_passages(&[1.0, 0.0], &ex, 5, no).unwrap(), ex);
+        assert_eq!(passages(&[s("a"), s("b")].join(" ")), [s("a"), s("b")]);
         // no full stops: cut by length
         assert_eq!(passages(&vec!["x"; 150].join(" ")).len(), 3);
+
+        // two neighbouring chunks that share 50 words, and a chunk of another document
+        let shared = vec!["s"; CHUNK_OVERLAP].join(" ");
+        let chunks = [
+            [shared.clone(), s("a"), s("b"), shared.clone()].join(" "),
+            [shared.clone(), s("c"), s("d")].join(" "),
+            s("e"),
+        ];
+        assert_eq!(chunk_passages(&chunks[1]), [shared.clone(), s("c"), s("d")]);
+        // closeness: the shared words, c and e match the question
+        let vecs: Vec<Vec<Vec<f32>>> = chunks
+            .iter()
+            .map(|c| {
+                let near = |p: &String| f32::from(p.starts_with(['s', 'c', 'e']));
+                let ps = chunk_passages(c);
+                ps.iter().map(|p| vec![near(p), 0.5]).collect()
+            })
+            .collect();
+        let pick = |hits: &[usize], keep| {
+            closest_passages(&[1.0, 0.0], hits, keep, |i| {
+                (i == 2, chunks[i].as_str(), vecs[i].as_slice())
+            })
+        };
+        // the second chunk alone keeps the words it shares with the first
+        assert_eq!(pick(&[1], 2), [[shared.clone(), s("c")].join(" ")]);
+        // with the first, they are read once; another document is never joined on
+        let all = pick(&[2, 1, 0], 99);
+        assert_eq!(
+            all,
+            [format!("{} {} {}", chunks[0], s("c"), s("d")), s("e")]
+        );
+        let last = pick(&[2, 1, 0], 4).pop();
+        assert_eq!(last, Some(s("e")));
     }
 
     #[test]
