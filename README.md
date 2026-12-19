@@ -81,7 +81,7 @@ build.cmd test -p sv-client --test e2e -- --ignored builtin
 ```
 
 `bench/` holds made-up documents and questions with known answers. This times each step of the
-built-in AI and checks its answers (add `old`, `k=5` or `only=short` to compare; set
+built-in AI and checks its answers (add `old`, `k=5`, `pass=6` or `only=short` to compare; set
 `GGML_DISABLE_VULKAN=1` to time the CPU):
 
 ```bat

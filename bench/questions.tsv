@@ -23,3 +23,25 @@ none	-	not found	How much does the gym membership cost?
 medium	lease.md	deposit|carpet|keys	Explain what the tenants must do and what happens to the deposit when the lease ends.
 medium	lisbon-trip.md	sintra|fado|cascais	Summarise the plan for each day of the Lisbon trip.
 multi	car-insurance.md	crime|48 hours|14 days	Compare the deadlines for car insurance claims, work expense claims and reporting a leak in the flat.
+short	lease.md	tds-88214	What is the deposit scheme reference for the flat?
+short	lease.md	60	What does it cost to replace a lost set of keys?
+short	lease.md	one cat|1 cat|a cat	Are pets allowed in the flat?
+short	lease.md	four percent|4 percent|4%	What is the limit on a rent rise at renewal?
+short	car-insurance.md	9,000|9000	How many miles a year does the car policy assume?
+short	car-insurance.md	48	What does breakdown cover in Europe cost per year?
+short	car-insurance.md	90	What is the excess for replacing the windscreen?
+short	employment-contract.md	68,500|68500	What is Sofia's salary?
+short	employment-contract.md	45 pence|45p	What is the mileage rate for travel to clients?
+short	employment-contract.md	tuesday	On which days does Sofia go to the Bristol office?
+short	lisbon-trip.md	540	How much is left to pay for the guest house in Lisbon, after the part already paid?
+short	lisbon-trip.md	wf-20933	What is the travel insurance policy number?
+short	dishwasher-manual.md	79	How much is a dishwasher service visit outside the guarantee?
+short	dishwasher-manual.md	week	How often should I clean the dishwasher filter?
+short	community-minutes.md	baptiste|colin	Who is the treasurer of the allotment society?
+short	community-minutes.md	10 november|november 10	When is the allotment water turned off?
+multi	car-insurance.md	612	What does the car insurance cost a year, and when does the policy end?
+multi	employment-contract.md	six percent|6 percent|6%	What do the company and Sofia each pay into the pension?
+multi	lisbon-trip.md	19:20	Give me the flight numbers and times for both Lisbon flights.
+multi	dishwasher-manual.md	heater	What do the dishwasher error codes E1, E3 and E4 mean?
+medium	employment-contract.md	engineer	Summarise Sofia's job: role, pay, hours and holiday.
+medium	community-minutes.md	lock|bees|water	Summarise the decisions made at the allotment meeting.

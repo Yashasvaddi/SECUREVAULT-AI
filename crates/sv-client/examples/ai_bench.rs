@@ -1,6 +1,6 @@
 //! Speed and answer quality of the built-in AI on made-up documents with known answers.
 //!
-//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [only=short]
+//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [pass=5] [only=short]
 //!
 //! `old` sends the prompt the app sent before excerpts were joined. Set GGML_DISABLE_VULKAN=1 to
 //! measure the CPU on a PC. Prints one line per question, then the totals.
@@ -65,7 +65,7 @@ fn main() {
     again[0] = "repeat".into();
     questions.push(again);
 
-    let (mut ok, mut found, mut sum) = (0, 0, [0f64; 6]);
+    let (mut ok, mut found, mut sum, mut cpu) = (0, 0, [0f64; 6], String::new());
     for [kind, source, answers, q] in &questions {
         let at = Instant::now();
         let v = local_ai::embed(&embed, "search_query: ", std::slice::from_ref(q)).unwrap();
@@ -80,9 +80,19 @@ fn main() {
         } else {
             rag::excerpts(&ids, |i| chunks[i].clone())
         };
+        let at2 = Instant::now();
+        let ctx = match opt("pass") {
+            Some(n) => rag::closest_passages(&v[0], &ctx, n.parse().unwrap(), |p| {
+                local_ai::embed(&embed, "search_document: ", p)
+            })
+            .unwrap(),
+            None => ctx,
+        };
+        let embed_ms = embed_ms + at2.elapsed().as_secs_f64() * 1e3;
         let prompt = rag::build_prompt(&ctx.iter().map(String::as_str).collect::<Vec<_>>(), q);
         let (a, t) = local_ai::chat(&chat, SYSTEM, &prompt, &mut |_| true).unwrap();
         let total = at.elapsed().as_secs_f64() * 1e3;
+        cpu.clone_from(&t.cpu);
         let low = a.to_lowercase();
         let right = answers.split('|').any(|w| low.contains(w));
         ok += usize::from(right);
@@ -114,8 +124,9 @@ fn main() {
         );
     }
     let n = questions.len() as f64;
+    println!("\n{cpu}");
     println!(
-        "\nright {ok}/{n}, source found {found}/{n}; on average: prompt {:.0} tokens read in {:.0} ms ({:.1}/s), first word {:.0} ms, answer {:.0} tokens in {:.0} ms, total {:.0} ms; peak memory {:?} MB",
+        "right {ok}/{n}, source found {found}/{n}; on average: prompt {:.0} tokens read in {:.0} ms ({:.1}/s), first word {:.0} ms, answer {:.0} tokens in {:.0} ms, total {:.0} ms; peak memory {:?} MB",
         sum[0] / n,
         sum[1] / n,
         sum[0] * 1e3 / sum[1],

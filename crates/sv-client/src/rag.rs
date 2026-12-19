@@ -14,6 +14,15 @@ pub const CHUNK_OVERLAP: usize = 50;
 /// Excerpts per question. Phones read about 100 tokens a second, so they get fewer: in `bench/`
 /// three answer as well as five with 40% less to read, while two start to miss answers.
 pub const TOP_K: usize = if cfg!(target_os = "android") { 3 } else { 5 };
+/// Length of the passages that `closest_passages` chooses from.
+const PASSAGE_WORDS: usize = 60;
+/// Phones send only this many passages of those excerpts: 60% less to read again, with the same
+/// accuracy in `bench/` (within one question in 47); three or four lose answers.
+pub const PASSAGES: Option<usize> = if cfg!(target_os = "android") {
+    Some(6)
+} else {
+    None
+};
 pub const EMBED_MODEL: &str = "nomic-embed-text";
 pub const DEFAULT_CHAT_MODEL: &str = "gemma3:4b";
 pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
@@ -104,6 +113,64 @@ pub fn excerpts<D: PartialEq>(
         out.push(text);
     }
     out
+}
+
+/// Split text into passages of whole sentences, about `PASSAGE_WORDS` words each (a sentence
+/// that long, or a list without full stops, is cut there).
+fn passages(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for w in text.split_whitespace() {
+        cur.push(w);
+        let end = w.ends_with(['.', '!', '?', ':']) && cur.len() >= PASSAGE_WORDS / 2;
+        if end || cur.len() >= PASSAGE_WORDS {
+            out.push(cur.join(" "));
+            cur.clear();
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.join(" "));
+    }
+    out
+}
+
+/// Keep only the `keep` passages of `excerpts` closest to the question `q`, in reading order;
+/// neighbours stay joined. `embed` turns passages into vectors comparable with `q`.
+pub fn closest_passages(
+    q: &[f32],
+    excerpts: &[String],
+    keep: usize,
+    embed: impl FnOnce(&[String]) -> Result<Vec<Vec<f32>>>,
+) -> Result<Vec<String>> {
+    let (mut from, mut all) = (Vec::new(), Vec::new());
+    for (i, e) in excerpts.iter().enumerate() {
+        for p in passages(e) {
+            from.push(i);
+            all.push(p);
+        }
+    }
+    if all.len() <= keep {
+        return Ok(excerpts.to_vec());
+    }
+    let vecs = embed(&all)?;
+    let mut best: Vec<usize> = top_k(q, vecs.iter().map(Vec::as_slice), keep)
+        .into_iter()
+        .map(|h| h.0)
+        .collect();
+    best.sort_unstable();
+    let mut out: Vec<String> = Vec::new();
+    let mut last = None;
+    for i in best {
+        match out.last_mut() {
+            Some(o) if last == Some(i - 1) && from[i] == from[i - 1] => {
+                o.push(' ');
+                o.push_str(&all[i]);
+            }
+            _ => out.push(all[i].clone()),
+        }
+        last = Some(i);
+    }
+    Ok(out)
 }
 
 pub fn build_prompt(contexts: &[&str], question: &str) -> String {
@@ -288,6 +355,38 @@ mod tests {
         // neighbours in the list, but different documents
         assert_eq!(excerpts(&[3, 2], get), [all[3].1.clone(), all[2].1.clone()]);
         assert!(excerpts(&[], get).is_empty());
+    }
+
+    #[test]
+    fn only_the_closest_passages_are_kept_in_order() {
+        let s = |w: &str| format!("{}.", vec![w; 40].join(" ")); // one 40-word sentence
+        let ex = [
+            [s("a"), s("b"), s("c")].join(" "),
+            [s("d"), s("e")].join(" "),
+        ];
+        assert_eq!(passages(&ex[0]), [s("a"), s("b"), s("c")]);
+        // closeness: b, c and e match the question
+        let embed = |p: &[String]| {
+            Ok(p.iter()
+                .map(|p| {
+                    vec![
+                        if p.starts_with(['b', 'c', 'e']) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                        0.5,
+                    ]
+                })
+                .collect())
+        };
+        let r = closest_passages(&[1.0, 0.0], &ex, 3, embed).unwrap();
+        assert_eq!(r, [[s("b"), s("c")].join(" "), s("e")]);
+        // few passages: everything, without embedding
+        let no = |_: &[String]| err("not needed");
+        assert_eq!(closest_passages(&[1.0, 0.0], &ex, 5, no).unwrap(), ex);
+        // no full stops: cut by length
+        assert_eq!(passages(&vec!["x"; 150].join(" ")).len(), 3);
     }
 
     #[test]

@@ -163,6 +163,8 @@ pub struct Timing {
     pub total_ms: f64,
     /// The most memory this process has ever used (Android and Linux only).
     pub peak_mb: Option<u64>,
+    /// Phones: which CPU library ran, on which cores, and how fast those ran at the end.
+    pub cpu: String,
 }
 
 pub(crate) fn ms(t: Instant) -> f64 {
@@ -422,12 +424,87 @@ fn context<'a>(
     }
 }
 
+/// The numbers of a phone's fast cores, given each core's top speed: all but the slowest kind.
+/// Empty when there are fewer than llama.cpp's 4 threads, or only one kind.
+#[cfg(any(test, target_os = "android"))]
+fn fast_cores(top_khz: &[u64]) -> Vec<usize> {
+    let slowest = top_khz.iter().min().copied().unwrap_or(0);
+    let fast: Vec<usize> = (0..top_khz.len())
+        .filter(|&i| top_khz[i] > slowest)
+        .collect();
+    if fast.len() < 4 { Vec::new() } else { fast }
+}
+
+/// While this lives, the thread that made it runs on the phone's fast cores only, and so do the
+/// threads llama.cpp starts from it. llama.cpp starts new ones for every token, Android tends to
+/// put new threads on slow cores, and each step waits for its slowest thread.
+#[cfg(target_os = "android")]
+struct OnFastCores(Option<rustix::thread::CpuSet>);
+
+#[cfg(target_os = "android")]
+impl OnFastCores {
+    fn new() -> Self {
+        use rustix::thread::{CpuSet, sched_getaffinity, sched_setaffinity};
+        let top: Vec<u64> = (0..CpuSet::MAX_CPU)
+            .map_while(|i| core_khz(i, "cpuinfo_max_freq"))
+            .collect();
+        let fast = fast_cores(&top);
+        let Ok(before) = sched_getaffinity(None) else {
+            return Self(None);
+        };
+        let mut set = CpuSet::new();
+        fast.iter().for_each(|&i| set.set(i));
+        // Not allowed, or nothing to choose: carry on wherever Android puts the threads.
+        let pinned = !fast.is_empty() && sched_setaffinity(None, &set).is_ok();
+        Self(pinned.then_some(before))
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for OnFastCores {
+    fn drop(&mut self) {
+        if let Some(before) = &self.0 {
+            let _ = rustix::thread::sched_setaffinity(None, before);
+        }
+    }
+}
+
+#[cfg(target_os = "android")]
+fn core_khz(core: usize, what: &str) -> Option<u64> {
+    let f = format!("/sys/devices/system/cpu/cpu{core}/cpufreq/{what}");
+    fs::read_to_string(f).ok()?.trim().parse().ok()
+}
+
+/// For the timing panel: "armv8.6_1 on cores 4 (2.71 GHz), 5 (2.40 GHz)".
+#[cfg(target_os = "android")]
+fn cpu_used() -> String {
+    let maps = fs::read_to_string("/proc/self/maps").unwrap_or_default();
+    let lib = maps
+        .lines()
+        .find_map(|l| l.split_once("/libggml-cpu-")?.1.strip_suffix(".so"))
+        .unwrap_or("?")
+        .trim_start_matches("android_");
+    let Ok(set) = rustix::thread::sched_getaffinity(None) else {
+        return lib.into();
+    };
+    let cores: Vec<String> = (0..rustix::thread::CpuSet::MAX_CPU)
+        .filter(|&i| set.is_set(i))
+        .map(|i| match core_khz(i, "scaling_cur_freq") {
+            Some(k) => format!("{i} ({:.2} GHz)", k as f64 / 1e6),
+            None => i.to_string(),
+        })
+        .collect();
+    format!("{lib} on cores {}", cores.join(", "))
+}
+
 fn ai_err(e: impl std::fmt::Display) -> Error {
     Error(format!("local AI error: {e}"))
 }
 
 /// Embed each text (with nomic's task `prefix`), L2-normalised.
 pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+    #[cfg(target_os = "android")]
+    let _fast = OnFastCores::new();
     let gpu = model(file)?;
     let mut cpu = None;
     let params = LlamaContextParams::default()
@@ -463,6 +540,8 @@ pub fn chat(
 ) -> Result<(String, Timing)> {
     let start = Instant::now();
     let mut t = Timing::default();
+    #[cfg(target_os = "android")]
+    let _fast = OnFastCores::new();
     step(Step::Loading);
     let gpu = model(file)?;
     t.load_ms = ms(start);
@@ -525,6 +604,10 @@ pub fn chat(
         batch.add(tok, pos, &[0], true).map_err(ai_err)?;
         pos += 1;
         ctx.decode(&mut batch).map_err(ai_err)?;
+    }
+    #[cfg(target_os = "android")]
+    {
+        t.cpu = cpu_used();
     }
     let perf = ctx.timings();
     t.read_ms = perf.t_p_eval_ms();
@@ -818,6 +901,19 @@ mod tests {
             chat_model(BUILTIN_FAST).is_some(),
             cfg!(target_os = "android")
         );
+    }
+
+    #[test]
+    fn fast_cores_are_found() {
+        let k = |v: &[u64]| v.iter().map(|g| g * 100_000).collect::<Vec<_>>();
+        // Snapdragon 7s Gen 4: 4 slow, 3 fast, 1 faster
+        assert_eq!(
+            fast_cores(&k(&[18, 18, 18, 18, 24, 24, 24, 27])),
+            [4, 5, 6, 7]
+        );
+        assert!(fast_cores(&k(&[20, 20, 20, 20, 20, 20, 24, 24])).is_empty()); // only 2 fast
+        assert!(fast_cores(&k(&[20; 8])).is_empty()); // all the same
+        assert!(fast_cores(&[]).is_empty()); // not readable
     }
 
     #[test]

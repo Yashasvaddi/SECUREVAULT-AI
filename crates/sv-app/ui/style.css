@@ -385,6 +385,9 @@ dialog::backdrop { background: rgba(30,60,100,.18); backdrop-filter: blur(10px);
 html.mobile { background: #e9e8f8; }
 .mobile body { font-size: 15px; }
 .mobile .titlebar { display: none; }
+/* Still: a moving background makes the phone redraw every blurred card all the time, in the
+   memory and power the AI needs. */
+.mobile .aurora i { animation: none; }
 .mobile #landing { inset: 0; grid-template-columns: 1fr; gap: 22px; align-content: start;
   padding: calc(env(safe-area-inset-top) + 28px) 18px calc(env(safe-area-inset-bottom) + 28px); }
 .mobile .hero h1 { font-size: 2.3rem; margin-bottom: 0; }

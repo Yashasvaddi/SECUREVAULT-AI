@@ -1289,12 +1289,18 @@ impl Vault {
         let embed_ms = local_ai::ms(start);
         let at = Instant::now();
         let hits = rag::top_k(q, self.chunks.iter().map(|c| c.vec.as_slice()), rag::TOP_K);
-        let search_ms = local_ai::ms(at);
-        let at = Instant::now();
         let ranked: Vec<usize> = hits.iter().map(|h| h.0).collect();
         let contexts = rag::excerpts(&ranked, |i| {
             (self.chunks[i].doc, self.chunks[i].text.clone())
         });
+        let contexts = match rag::PASSAGES {
+            Some(n) => {
+                rag::closest_passages(q, &contexts, n, |p| self.embed("search_document: ", p))?
+            }
+            None => contexts,
+        };
+        let search_ms = local_ai::ms(at);
+        let at = Instant::now();
         let contexts: Vec<&str> = contexts.iter().map(String::as_str).collect();
         let prompt = rag::build_prompt(&contexts, question);
         let prompt_ms = local_ai::ms(at);

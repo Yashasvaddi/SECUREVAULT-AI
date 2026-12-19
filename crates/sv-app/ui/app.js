@@ -742,6 +742,7 @@ function timing(total, t) {
     `Reading ${t.prompt_tokens} tokens: ${secs(t.read_ms)}`,
     `Writing ${t.answer_tokens} tokens: ${secs(t.write_ms)} (${t.tokens_per_s.toFixed(1)} per second)`,
     t.peak_mb ? `Most memory used: ${t.peak_mb} MB` : "",
+    t.cpu ? `Processor: ${t.cpu}` : "",
   ].filter(Boolean).join("\n")));
   return d;
 }

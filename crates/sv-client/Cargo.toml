@@ -37,6 +37,8 @@ llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["vul
 # picks the best one for the phone when the app starts; sv-app/build.rs puts them in the APK.
 [target.'cfg(target_os = "android")'.dependencies]
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["android-shared-stdcxx", "dynamic-backends"] }
+# Keeps the AI on the phone's fast cores (safe wrapper for sched_setaffinity).
+rustix = { version = "1", default-features = false, features = ["std", "thread"] }
 
 [lints]
 workspace = true

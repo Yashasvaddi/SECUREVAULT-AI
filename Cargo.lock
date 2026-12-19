@@ -4921,6 +4921,7 @@ dependencies = [
  "keyring",
  "llama-cpp-2",
  "pdf-extract",
+ "rustix",
  "serde",
  "serde_json",
  "sha2 0.11.3",
