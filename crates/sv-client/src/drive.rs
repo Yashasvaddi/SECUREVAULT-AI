@@ -24,6 +24,17 @@ pub struct DriveFile {
     pub size: u64,
     #[serde(default, deserialize_with = "num_str")]
     pub version: u64,
+    /// The folder it is in. Only listings fill this in and `mime_type`.
+    #[serde(default)]
+    pub parents: Vec<String>,
+    #[serde(default, rename = "mimeType")]
+    pub mime_type: String,
+}
+
+impl DriveFile {
+    pub fn is_folder(&self) -> bool {
+        self.mime_type == FOLDER_MIME
+    }
 }
 
 /// Drive returns int64 fields as JSON strings.
@@ -124,7 +135,7 @@ impl Drive {
             let url = self.files(&format!(
                 "?q={}&spaces=drive&pageSize=1000&fields={}{}",
                 enc(q),
-                enc("nextPageToken,files(id,name,size,version)"),
+                enc("nextPageToken,files(id,name,size,version,parents,mimeType)"),
                 if page.is_empty() {
                     String::new()
                 } else {
@@ -227,6 +238,16 @@ impl Drive {
 
     pub fn list(&self, tok: &str, folder: &str) -> Result<Vec<DriveFile>> {
         self.query(tok, &format!("'{folder}' in parents and trashed=false"))
+    }
+
+    /// Everything directly inside any of `folders`.
+    pub fn list_all(&self, tok: &str, folders: &[String]) -> Result<Vec<DriveFile>> {
+        let mut out = Vec::new();
+        for some in folders.chunks(50) {
+            let any: Vec<String> = some.iter().map(|f| format!("'{f}' in parents")).collect();
+            out.extend(self.query(tok, &format!("({}) and trashed=false", any.join(" or ")))?);
+        }
+        Ok(out)
     }
 
     /// Create a file with a resumable upload, reporting progress 0..=100.

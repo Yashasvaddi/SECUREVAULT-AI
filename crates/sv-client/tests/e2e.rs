@@ -17,6 +17,7 @@ use sv_client::{Endpoints, GoogleConfig, Profile, Session, SignIn, Vault};
 use uuid::Uuid;
 
 const PASS: &str = "correct horse battery staple";
+const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
 
 // ---------------------------------------------------------------- tiny HTTP server
@@ -163,6 +164,7 @@ struct DFile {
     old: Vec<Vec<u8>>,
     /// In the Drive bin.
     trashed: bool,
+    folder: bool,
 }
 
 type Upload = (String, String, Vec<String>, usize, Vec<u8>);
@@ -182,7 +184,8 @@ struct Google {
 }
 
 fn meta(id: &str, f: &DFile) -> Value {
-    json!({"id": id, "name": f.name, "size": f.data.len().to_string(), "version": f.version.to_string()})
+    json!({"id": id, "name": f.name, "size": f.data.len().to_string(), "version": f.version.to_string(),
+        "parents": f.parents, "mimeType": if f.folder { FOLDER_MIME } else { "application/octet-stream" }})
 }
 
 /// Fake Google: the OAuth token + revoke endpoints and the slice of Drive v3 the client
@@ -258,7 +261,9 @@ fn fake_google() -> Google {
                         } else if q.contains("appProperties") {
                             f.tag.is_some()
                         } else {
-                            f.parents.iter().any(|x| x == q.split('\'').nth(1).unwrap())
+                            f.parents
+                                .iter()
+                                .any(|x| q.contains(&format!("'{x}' in parents")))
                                 && q.split("name='")
                                     .nth(1)
                                     .is_none_or(|n| n.starts_with(&format!("{}'", f.name)))
@@ -291,6 +296,7 @@ fn fake_google() -> Google {
                         version: 1,
                         old: Vec::new(),
                         trashed: false,
+                        folder: m["mimeType"] == FOLDER_MIME,
                     },
                 );
                 json_reply(200, json!({ "id": new_id }))
@@ -354,6 +360,7 @@ fn fake_google() -> Google {
                     version: 1,
                     old: Vec::new(),
                     trashed: false,
+                    folder: false,
                 };
                 let v = meta(&up, &f);
                 g.files.insert(up, f);
@@ -995,7 +1002,11 @@ fn upload_runs_beside_reads_then_commits_or_discards() {
     // Uploading needs only `&Vault`: a read of another document runs at the same time.
     let lock = std::sync::RwLock::new(v);
     let pending = std::thread::scope(|s| {
-        let up = s.spawn(|| lock.read().unwrap().upload("b.txt", b"second note", &quiet));
+        let up = s.spawn(|| {
+            lock.read()
+                .unwrap()
+                .upload("b.txt", b"second note", None, &quiet)
+        });
         let (_, _, pt) = lock.read().unwrap().read(&first, &quiet).unwrap();
         assert_eq!(&*pt, b"first note");
         up.join().unwrap().unwrap()
@@ -1010,7 +1021,7 @@ fn upload_runs_beside_reads_then_commits_or_discards() {
     assert_eq!(v.docs().len(), 1);
 
     // Committed: listed and readable.
-    let p = v.upload("c.txt", b"third note", &quiet).unwrap();
+    let p = v.upload("c.txt", b"third note", None, &quiet).unwrap();
     let id = v.commit_add(p, &quiet).unwrap().doc.doc_id;
     assert_eq!(v.docs().len(), 2);
     assert_eq!(&*v.read(&id, &quiet).unwrap().2, b"third note");
@@ -1112,6 +1123,65 @@ fn images_are_stored_previewed_and_found_by_name() {
 
 /// A vault in the Drive bin: sign-in offers to restore it (then it unlocks as before) or to
 /// start a new vault, which leaves the old one in the bin.
+#[test]
+fn images_can_be_grouped_in_folders() {
+    let e = env("folders", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-finn")
+        .create(PASS, false)
+        .unwrap();
+    let trips = v.create_image_folder("  Trips ").unwrap();
+    assert_eq!(trips.name, "Trips");
+    for bad in ["trips", "", "  ", "a\nb"] {
+        assert!(v.create_image_folder(bad).is_err(), "{bad:?}");
+    }
+    let bills = v.create_image_folder("Bills").unwrap();
+    let names =
+        |v: &Vault| -> Vec<String> { v.image_folders().iter().map(|f| f.name.clone()).collect() };
+    assert_eq!(names(&v), ["Bills", "Trips"]);
+
+    // added straight into a folder, and beside the folders
+    let p = v.upload("a.jpg", b"one", Some(&trips.id), &quiet).unwrap();
+    let a = v.commit_add(p, &quiet).unwrap().doc;
+    assert_eq!(a.folder.as_deref(), Some(trips.id.as_str()));
+    let b = v.add_bytes("b.jpg", b"two", &quiet).unwrap().doc;
+    assert_eq!(b.folder, None);
+    let note = v.add_bytes("n.txt", b"abc", &quiet).unwrap().doc;
+    assert!(v.upload("c.jpg", b"x", Some("gone"), &quiet).is_err());
+
+    // Drive has the same folders, inside Images
+    let path = |id: &str| {
+        let g = e.google.state.lock().unwrap();
+        let f = g
+            .files
+            .values()
+            .find(|f| f.name == format!("{id}.sve"))
+            .unwrap();
+        assert_eq!(f.parents.len(), 1);
+        let dir = &g.files[&f.parents[0]];
+        format!("{}/{}", g.files[&dir.parents[0]].name, dir.name)
+    };
+    assert_eq!(path(&a.doc_id), "Images/Trips");
+    assert_eq!(path(&b.doc_id), "SecureVault AI/Images");
+
+    // moved between folders and back out; another device sees it and can open the image
+    v.move_image(&a.doc_id, Some(&bills.id)).unwrap();
+    assert_eq!(path(&a.doc_id), "Images/Bills");
+    v.move_image(&b.doc_id, Some(&trips.id)).unwrap();
+    v.move_image(&b.doc_id, None).unwrap();
+    assert_eq!(path(&b.doc_id), "SecureVault AI/Images");
+    assert!(v.move_image(&note.doc_id, Some(&trips.id)).is_err());
+    let w = locked(&e.tmp.join("d2"), &e.ep, "g-finn")
+        .unlock(PASS, false)
+        .unwrap();
+    assert!(w.warnings.is_empty(), "{:?}", w.warnings);
+    assert_eq!(names(&w), ["Bills", "Trips"]);
+    let d = w.docs().iter().find(|d| d.doc_id == a.doc_id).unwrap();
+    assert_eq!(d.folder.as_deref(), Some(bills.id.as_str()));
+    assert_eq!(&*w.read(&a.doc_id, &quiet).unwrap().2, b"one");
+    v.delete(&a.doc_id, &quiet).unwrap();
+    assert_eq!(v.docs().len(), 2);
+}
+
 #[test]
 fn vault_in_the_bin_can_be_restored_or_replaced() {
     let e = env("bin", None);

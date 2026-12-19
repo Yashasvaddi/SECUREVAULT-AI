@@ -196,6 +196,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>
         <input type="search" name="q" autocomplete="off" placeholder="Search by name or by what the picture shows…" aria-label="Search images">
       </form>
+      <div class="folders img-on" id="img-folders" role="group" aria-label="Image folders"></div>
       <div class="gallery" id="gallery"></div>
     </section>
 
@@ -283,6 +284,21 @@
     <div class="row end">
       <button class="btn ghost" type="button" id="setup-skip">Skip for now</button>
       <button class="btn primary" type="submit">Save &amp; continue</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Images: new folder -->
+<dialog id="folder-dlg" class="glass-dialog small" aria-labelledby="folder-title">
+  <form id="form-folder" class="form pad">
+    <h2 id="folder-title">New image folder</h2>
+    <label>Folder name <input name="name" maxlength="60" required autocomplete="off" placeholder="Trips, Receipts, Family…"></label>
+    <p class="muted small">The same folder is made in your Google Drive, inside SecureVault AI / Images. The
+      pictures in it stay encrypted, but the folder's name can be read in Drive.</p>
+    <p class="banner" id="folder-note" role="alert" hidden></p>
+    <div class="row end">
+      <button class="btn ghost" type="button" id="folder-cancel">Cancel</button>
+      <button class="btn primary" type="submit">Create folder</button>
     </div>
   </form>
 </dialog>

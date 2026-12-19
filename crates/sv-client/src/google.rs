@@ -11,7 +11,7 @@ use base64ct::{Base64UrlUnpadded, Encoding};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::{Error, Result, err};
+use crate::{Error, NETWORK_ERROR, Result, err};
 
 const WAIT: Duration = Duration::from_secs(180);
 pub const DRIVE_SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
@@ -135,18 +135,35 @@ fn identity(cfg: &GoogleConfig, tokens: &Value) -> Result<(String, String)> {
     Ok((s("sub"), s("email")))
 }
 
+/// Run a request of the sign-in, retrying while there is no connection. Android cuts an app's
+/// network while another app is in front, and the browser still is when Google answers: the
+/// request gets through once the user is back in the app.
+pub(crate) fn when_online<T>(f: impl Fn() -> Result<T>) -> Result<T> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match f() {
+            Err(e) if e.0.starts_with(NETWORK_ERROR) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(500));
+            }
+            r => return r,
+        }
+    }
+}
+
 /// Sign in with Google in the browser and get Drive access to this app's files.
 pub fn sign_in(cfg: &GoogleConfig, open_url: &dyn Fn(&str) -> Result<()>) -> Result<SignIn> {
     let c = authorize(cfg, open_url)?;
-    let v = token_post(
-        cfg,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", &c.code),
-            ("code_verifier", &c.verifier),
-            ("redirect_uri", &c.redirect_uri),
-        ],
-    )?;
+    let v = when_online(|| {
+        token_post(
+            cfg,
+            &[
+                ("grant_type", "authorization_code"),
+                ("code", &c.code),
+                ("code_verifier", &c.verifier),
+                ("redirect_uri", &c.redirect_uri),
+            ],
+        )
+    })?;
     if !v
         .get("scope")
         .and_then(Value::as_str)
@@ -380,6 +397,22 @@ mod tests {
             assert!(identity(&cfg, &tok(c)).is_err(), "{k}");
         }
         assert!(identity(&cfg, &serde_json::json!({})).is_err());
+    }
+
+    #[test]
+    fn sign_in_waits_for_the_network() {
+        let tries = std::cell::Cell::new(0);
+        let run = |msg: &str| {
+            tries.set(0);
+            when_online(|| {
+                tries.set(tries.get() + 1);
+                if tries.get() < 3 { err(msg) } else { Ok(()) }
+            })
+        };
+        assert!(run("network error: no internet connection").is_ok());
+        assert_eq!(tries.get(), 3);
+        assert!(run("invalid_grant").is_err());
+        assert_eq!(tries.get(), 1);
     }
 
     #[test]

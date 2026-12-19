@@ -14,7 +14,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use sv_client::local_ai;
 use sv_client::{
-    Answer, Device, DocInfo, Endpoints, GoogleConfig, Profile, Session, SignIn, Vault,
+    Answer, Device, DocInfo, Endpoints, GoogleConfig, ImageFolder, Profile, Session, SignIn, Vault,
 };
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -336,6 +336,7 @@ fn add_files(
     st: State<AppState>,
     task: u64,
     images: Option<bool>,
+    folder: Option<String>,
 ) -> Res<Vec<AddOutcome>> {
     let task = Task { st: &st, id: task };
     let images = images.unwrap_or(false);
@@ -387,18 +388,19 @@ fn add_files(
             Err((name, e)) => (name, Err(e)),
             Ok((name, data)) => {
                 let p = progress(&app, task.id, "upload", &name, i + 1, total);
-                let added = read_vault(&st, |v| v.upload(&name, &data, &p)).and_then(|pending| {
-                    if task.cancelled() {
-                        read_vault(&st, |v| {
-                            v.discard_add(pending);
-                            Ok(())
-                        })?;
-                        return Err(CANCELLED.to_string());
-                    }
-                    // shortcut: if the vault is locked meanwhile, the uploaded file stays in
-                    // Drive unlisted (harmless, encrypted); clean such files up if it matters.
-                    with_vault(&st, |v| v.commit_add(pending, &p))
-                });
+                let added = read_vault(&st, |v| v.upload(&name, &data, folder.as_deref(), &p))
+                    .and_then(|pending| {
+                        if task.cancelled() {
+                            read_vault(&st, |v| {
+                                v.discard_add(pending);
+                                Ok(())
+                            })?;
+                            return Err(CANCELLED.to_string());
+                        }
+                        // shortcut: if the vault is locked meanwhile, the uploaded file stays in
+                        // Drive unlisted (harmless, encrypted); clean such files up if it matters.
+                        with_vault(&st, |v| v.commit_add(pending, &p))
+                    });
                 drop(p);
                 (name, added)
             }
@@ -504,6 +506,22 @@ fn ask(st: State<AppState>, question: String, model: String) -> Res<Answer> {
 #[tauri::command(async)]
 fn search_images(st: State<AppState>, query: String) -> Res<Vec<String>> {
     read_vault(&st, |v| v.search_images(&query))
+}
+
+/// The user's image folders, which are folders in their Google Drive too.
+#[tauri::command(async)]
+fn image_folders(st: State<AppState>) -> Res<Vec<ImageFolder>> {
+    read_vault(&st, |v| Ok(v.image_folders().to_vec()))
+}
+
+#[tauri::command(async)]
+fn create_image_folder(st: State<AppState>, name: String) -> Res<ImageFolder> {
+    with_vault(&st, |v| v.create_image_folder(&name))
+}
+
+#[tauri::command(async)]
+fn move_image(st: State<AppState>, doc_id: String, folder: Option<String>) -> Res<()> {
+    with_vault(&st, |v| v.move_image(&doc_id, folder.as_deref()))
 }
 
 #[tauri::command(async)]
@@ -748,6 +766,9 @@ pub fn run() {
             delete,
             ask,
             search_images,
+            image_folders,
+            create_image_folder,
+            move_image,
             models,
             ai_status,
             set_ai_mode,

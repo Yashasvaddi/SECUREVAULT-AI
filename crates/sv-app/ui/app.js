@@ -335,7 +335,7 @@ document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b
 $("logout").onclick = async () => {
   await run($("logout"), "…", () => invoke("logout"));
   $("chat").replaceChildren(agentMsg("Ready. Ask about any document you have uploaded."));
-  imgHits = null; $("form-img-search").q.value = "";
+  imgHits = null; imgFolder = null; $("form-img-search").q.value = "";
   switchView("chat");
   await boot();
 };
@@ -461,7 +461,7 @@ async function addFiles(btn, images = false) {
   await run(null, "", async () => {
     let results;
     const t = startTask("upload");
-    try { results = await invoke("add_files", { task: t.id, images }); } finally { endTask(t); }
+    try { results = await invoke("add_files", { task: t.id, images, folder: images ? imgFolder : null }); } finally { endTask(t); }
     if (!results.length && !t.cancelled) return;
     const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.name}${r.message ? ": " + r.message : ": encrypted, embedded and uploaded"}`);
     if (t.cancelled) lines.push("Upload cancelled: the remaining files were not added.");
@@ -519,6 +519,7 @@ $("refresh").onclick = () => run($("refresh"), "…", async () => renderFiles(aw
 function renderFiles(all) {
   docs = all;
   renderImages();
+  loadFolders().catch((e) => say(String(e)));
   if (imgHits) searchImages(); // added or deleted images: rerun the search shown
   const list = all.filter((d) => d.kind !== "image");
   const box = $("files");
@@ -564,6 +565,8 @@ function saveDelete(d) {
 // Optional: the opt-in card shows until the user turns image search on (that downloads LAION
 // CLIP). Images added before that, or from Files, are stored and shown, found by name only.
 let imagesOn = false;
+let imgFolders = []; // the user's folders {id, name}, which are folders in their Drive too
+let imgFolder = null; // the open folder's id; null shows every image, and adds outside any folder
 let imgHits = null; // doc ids of the current search, best first; null shows every image
 function imageSetup(ai) {
   imagesOn = ai.images;
@@ -584,13 +587,16 @@ $("img-enable").onclick = () => run($("img-enable"), "Downloading…", async () 
 function renderImages() {
   const images = docs.filter((d) => d.kind === "image");
   $("img-count").textContent = `${images.length} image${images.length === 1 ? "" : "s"}`;
+  renderFolders(images);
   document.querySelectorAll(".img-on").forEach((e) => (e.hidden = !imagesOn && !images.length));
   const byId = new Map(images.map((d) => [d.doc_id, d]));
-  const shown = imgHits ? imgHits.map((id) => byId.get(id)).filter(Boolean) : images;
+  const shown = (imgHits ? imgHits.map((id) => byId.get(id)).filter(Boolean) : images)
+    .filter((d) => !imgFolder || d.folder === imgFolder);
   const box = $("gallery");
   box.replaceChildren();
   if (!shown.length) {
-    const msg = imgHits ? "No images match. Try other words." : imagesOn ? "No images yet. Add photos or scans: JPEG, PNG, WebP, GIF or BMP." : "";
+    const msg = imgHits ? `No images match${imgFolder ? " in this folder" : ""}. Try other words.`
+      : imgFolder ? "This folder is empty. Add images here, or move some in from All images." : imagesOn ? "No images yet. Add photos or scans: JPEG, PNG, WebP, GIF or BMP." : "";
     if (msg) box.append(el("div", "empty", msg));
     return;
   }
@@ -603,10 +609,59 @@ function renderImages() {
     const meta = el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleDateString()}${d.described ? "" : " · found by name only"}`);
     const acts = el("div", "row");
     acts.append(...saveDelete(d));
-    card.append(pic, name, meta, acts);
+    card.append(pic, name, meta, ...(imgFolders.length ? [folderPicker(d)] : []), acts);
     box.append(card);
   }
 }
+async function loadFolders() {
+  imgFolders = await invoke("image_folders");
+  if (!imgFolders.some((f) => f.id === imgFolder)) imgFolder = null; // deleted in Drive
+  renderImages();
+}
+function renderFolders(images) {
+  const tab = (id, name, n) => {
+    const b = button(`${name} · ${n}`, "", () => { imgFolder = id; renderImages(); });
+    b.setAttribute("aria-pressed", imgFolder === id);
+    return b;
+  };
+  const add = button("+ New folder", "ghost", () => { $("form-folder").reset(); folderNote(""); $("folder-dlg").showModal(); });
+  add.disabled = offline;
+  $("img-folders").replaceChildren(
+    ...(imgFolders.length ? [tab(null, "All images", images.length)] : []),
+    ...imgFolders.map((f) => tab(f.id, f.name, images.filter((d) => d.folder === f.id).length)), add);
+  const open = imgFolders.find((f) => f.id === imgFolder);
+  $("add-img").textContent = open ? `+ Add to ${open.name}` : "+ Add images";
+}
+// The folder an image is in; choosing another moves its file in Drive as well.
+function folderPicker(d) {
+  const sel = el("select");
+  sel.setAttribute("aria-label", `Folder of ${d.name}`);
+  for (const f of [{ id: "", name: "No folder" }, ...imgFolders]) {
+    const o = el("option", "", f.name); o.value = f.id; sel.append(o);
+  }
+  sel.value = d.folder || "";
+  sel.disabled = offline;
+  sel.onchange = () => run(null, "", async () => {
+    sel.disabled = true;
+    const to = sel.options[sel.selectedIndex].textContent;
+    try {
+      await invoke("move_image", { docId: d.doc_id, folder: sel.value || null });
+      say(sel.value ? `Moved ${d.name} to ${to}.` : `Took ${d.name} out of its folder.`, true);
+    } finally { renderFiles(await invoke("list")); }
+  });
+  return sel;
+}
+function folderNote(text) { $("folder-note").textContent = text; $("folder-note").hidden = !text; }
+$("folder-cancel").onclick = () => $("folder-dlg").close();
+$("form-folder").addEventListener("submit", (e) => {
+  e.preventDefault();
+  run(e.submitter, "Creating…", async () => {
+    const f = await invoke("create_image_folder", { name: e.target.elements.name.value });
+    imgFolder = f.id;
+    await loadFolders();
+    $("folder-dlg").close();
+  }, folderNote);
+});
 let imgQuery = 0;
 async function searchImages() {
   const q = $("form-img-search").q.value.trim();

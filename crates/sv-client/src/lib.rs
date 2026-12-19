@@ -13,14 +13,17 @@ pub mod vault;
 
 pub use google::GoogleConfig;
 pub use vault::{
-    AddResult, Answer, Device, DocInfo, Endpoints, Profile, Progress, Session, SignIn, Source,
-    Vault,
+    AddResult, Answer, Device, DocInfo, Endpoints, ImageFolder, Profile, Progress, Session, SignIn,
+    Source, Vault,
 };
 
 /// Client error: a short message safe to show in the UI. Never contains key material.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct Error(pub String);
+
+/// How every message about a failed connection starts.
+pub(crate) const NETWORK_ERROR: &str = "network error: ";
 
 pub type Result<T> = std::result::Result<T, Error>;
 
@@ -41,7 +44,12 @@ impl From<serde_json::Error> for Error {
 }
 impl From<ureq::Error> for Error {
     fn from(e: ureq::Error) -> Self {
-        Self(format!("network error: {e}"))
+        let e = e.to_string();
+        Self(if e.contains("failed to lookup address") {
+            format!("{NETWORK_ERROR}no internet connection")
+        } else {
+            format!("{NETWORK_ERROR}{e}")
+        })
     }
 }
 

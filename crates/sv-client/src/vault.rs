@@ -222,6 +222,16 @@ pub struct DocInfo {
     pub thumb: Option<String>,
     /// Images: findable by describing them (it has a CLIP vector).
     pub described: bool,
+    /// Images: the id of the folder (`ImageFolder`) it is in, if any.
+    pub folder: Option<String>,
+}
+
+/// A folder the user made for images: a Drive folder inside Images. Which image is in which
+/// folder is simply where its file is in Drive, so the index does not record it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ImageFolder {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -328,6 +338,8 @@ pub struct Vault {
     in_root: std::collections::HashSet<String>,
     /// The Images subfolder, once it exists.
     images_folder: Option<String>,
+    /// The user's folders inside it, by name.
+    image_folders: Vec<ImageFolder>,
     index_file: Option<DriveFile>,
     docs: Vec<DocInfo>,
     wk_docs: HashMap<String, String>,
@@ -576,6 +588,7 @@ impl Session {
             files: HashMap::new(),
             in_root: Default::default(),
             images_folder: None,
+            image_folders: Vec::new(),
             index_file: None,
             docs: Vec::new(),
             wk_docs: HashMap::new(),
@@ -603,10 +616,13 @@ impl Vault {
         let g = google::sign_in(&ep.google, open_url)?;
         let drive = Drive::new(&ep.drive)?;
         let tok = g.access_token.clone();
-        let folder = drive.find_folder(&tok)?;
-        let bundle = load_bundle(&drive, &tok, folder.as_deref())?;
-        // A vault in the bin: the user restores it or makes a new one (`restore_from_bin`).
-        let in_bin = bundle.is_none() && drive.vault_in_bin(&tok)?;
+        let (folder, bundle, in_bin) = google::when_online(|| {
+            let folder = drive.find_folder(&tok)?;
+            let bundle = load_bundle(&drive, &tok, folder.as_deref())?;
+            // A vault in the bin: the user restores it or makes a new one (`restore_from_bin`).
+            let in_bin = bundle.is_none() && drive.vault_in_bin(&tok)?;
+            Ok((folder, bundle, in_bin))
+        })?;
         let mut device = Device::load(dir);
         device.last_email = Some(g.email.clone());
         device.save(dir)?;
@@ -760,11 +776,26 @@ impl Vault {
     fn list_drive(&mut self, tok: &str) -> Result<()> {
         let list = self.s.drive.list(tok, &self.folder)?;
         let subs = self.s.drive.subfolders(tok, &self.folder, IMAGES_FOLDER)?;
-        let mut images = Vec::new();
-        for sub in &subs {
-            images.extend(self.s.drive.list(tok, sub)?);
-        }
-        let doc = |f: &DriveFile| Some((f.name.strip_suffix(DOC_SUFFIX)?.to_string(), f.clone()));
+        let (folders, mut images): (Vec<_>, Vec<_>) = self
+            .s
+            .drive
+            .list_all(tok, &subs)?
+            .into_iter()
+            .partition(DriveFile::is_folder);
+        let ids: Vec<String> = folders.iter().map(|f| f.id.clone()).collect();
+        images.extend(self.s.drive.list_all(tok, &ids)?);
+        self.image_folders = folders
+            .into_iter()
+            .map(|f| ImageFolder {
+                id: f.id,
+                name: f.name,
+            })
+            .collect();
+        self.image_folders.sort_by_key(|f| f.name.to_lowercase());
+        let doc = |f: &DriveFile| {
+            let id = f.name.strip_suffix(DOC_SUFFIX).filter(|_| !f.is_folder())?;
+            Some((id.to_string(), f.clone()))
+        };
         self.in_root = list.iter().filter_map(doc).map(|(id, _)| id).collect();
         self.files = list.iter().chain(&images).filter_map(doc).collect();
         self.images_folder = subs.into_iter().next();
@@ -914,6 +945,7 @@ impl Vault {
             match self.open_add(r) {
                 Ok(b) => {
                     docs.push(DocInfo {
+                        folder: self.folder_of(&id),
                         doc_id: id.clone(),
                         kind: Kind::of(&b.name).as_str(),
                         name: b.name,
@@ -1018,13 +1050,20 @@ impl Vault {
     }
 
     pub fn add_bytes(&mut self, name: &str, data: &[u8], progress: Progress) -> Result<AddResult> {
-        let p = self.upload(name, data, progress)?;
+        let p = self.upload(name, data, None, progress)?;
         self.commit_add(p, progress)
     }
 
     /// The slow part of adding a document: extract, embed, encrypt and upload it. Needs only
     /// `&self`, so other work can use the vault meanwhile; `commit_add` then lists it.
-    pub fn upload(&self, name: &str, data: &[u8], progress: Progress) -> Result<PendingAdd> {
+    /// An image goes into `folder` (an `ImageFolder` id), if given.
+    pub fn upload(
+        &self,
+        name: &str,
+        data: &[u8],
+        folder: Option<&str>,
+        progress: Progress,
+    ) -> Result<PendingAdd> {
         if data.len() as u64 > STREAM_MAX_PLAINTEXT {
             return err("file is larger than 100 MiB");
         }
@@ -1118,7 +1157,7 @@ impl Vault {
         // 3. upload the document; its record goes into the index in `commit_add`
         let tok = self.s.tok()?;
         let folder = if Kind::of(name) == Kind::Image {
-            self.images_folder(&tok)?
+            self.image_dest(&tok, folder)?
         } else {
             self.folder.clone()
         };
@@ -1356,6 +1395,74 @@ impl Vault {
         }
     }
 
+    /// The user's image folders, by name (empty offline: they are only in Drive).
+    pub fn image_folders(&self) -> &[ImageFolder] {
+        &self.image_folders
+    }
+
+    fn folder_of(&self, doc_id: &str) -> Option<String> {
+        let parent = self.files.get(doc_id)?.parents.first()?;
+        self.image_folders
+            .iter()
+            .find(|f| f.id == *parent)
+            .map(|f| f.id.clone())
+    }
+
+    /// The Drive folder for an image: one of the user's folders, or Images itself.
+    fn image_dest(&self, tok: &str, folder: Option<&str>) -> Result<String> {
+        match folder {
+            None => self.images_folder(tok),
+            Some(id) if self.image_folders.iter().any(|f| f.id == id) => Ok(id.to_string()),
+            Some(_) => err("that folder no longer exists: refresh and try again"),
+        }
+    }
+
+    /// Make a folder for images. Its name is readable in Google Drive.
+    pub fn create_image_folder(&mut self, name: &str) -> Result<ImageFolder> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 60 || name.chars().any(char::is_control) {
+            return err("choose a folder name of 1 to 60 characters");
+        }
+        let tok = self.s.tok()?;
+        self.list_drive(&tok)?; // pick up folders made on other devices
+        let same = |f: &ImageFolder| f.name.to_lowercase() == name.to_lowercase();
+        if self.image_folders.iter().any(same) {
+            return err(format!("there is already a folder called {name}"));
+        }
+        let parent = self.images_folder(&tok)?;
+        let folder = ImageFolder {
+            id: self.s.drive.create_subfolder(&tok, &parent, name)?,
+            name: name.to_string(),
+        };
+        self.images_folder = Some(parent);
+        self.image_folders.push(folder.clone());
+        self.image_folders.sort_by_key(|f| f.name.to_lowercase());
+        Ok(folder)
+    }
+
+    /// Move an image into one of the user's folders, or (`None`) out of them.
+    pub fn move_image(&mut self, doc_id: &str, folder: Option<&str>) -> Result<()> {
+        let tok = self.s.tok()?;
+        let to = self.image_dest(&tok, folder)?;
+        let info = self
+            .docs
+            .iter_mut()
+            .find(|d| d.doc_id == doc_id && d.kind == "image")
+            .ok_or_else(|| Error("no such image".into()))?;
+        let file = self
+            .files
+            .get_mut(doc_id)
+            .ok_or_else(|| Error("no such image".into()))?;
+        let from = file.parents.first().cloned().unwrap_or_default();
+        if from != to {
+            self.s.drive.move_file(&tok, &file.id, &from, &to)?;
+            file.parents = vec![to];
+            self.in_root.remove(doc_id);
+        }
+        info.folder = folder.map(str::to_string);
+        Ok(())
+    }
+
     /// Images stored in the vault folder itself (by earlier versions) move into Images.
     fn tidy_images(&mut self, tok: &str) -> Result<()> {
         let loose: Vec<String> = self
@@ -1369,8 +1476,9 @@ impl Vault {
         }
         let to = self.images_folder(tok)?;
         for id in loose {
-            if let Some(f) = self.files.get(&id) {
+            if let Some(f) = self.files.get_mut(&id) {
                 self.s.drive.move_file(tok, &f.id, &self.folder, &to)?;
+                f.parents = vec![to.clone()];
                 self.in_root.remove(&id);
             }
         }
