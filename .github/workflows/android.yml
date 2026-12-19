@@ -55,6 +55,7 @@ jobs:
           SV_GOOGLE_CLIENT_SECRET: ${{ secrets.SV_GOOGLE_CLIENT_SECRET }}
         run: |
           tauri android init --ci
+          cp android/MainActivity.kt gen/android/app/src/main/java/ai/securevault/salvage/MainActivity.kt
           tauri android build --apk --target aarch64 --ci
 
       # Saved right after the build, so a later failure (e.g. signing) still keeps it.
