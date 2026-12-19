@@ -297,7 +297,10 @@ async function showApp(s) {
   const p = await loadProfile();
   const aiMode = (await invoke("ai_status")).mode;
   if (phone && aiMode !== "builtin") { await invoke("set_ai_mode", { mode: "builtin" }); await loadModels(); }
-  else if (aiMode == null) await chooseAi();
+  else if (aiMode == null) {
+    await chooseAi();
+    if ($("ai-text").textContent) switchView("profile"); // the downloads are there
+  }
   if (justCreated) openSetup(s, p);
   justCreated = false;
 }
@@ -321,7 +324,12 @@ async function saveProfile(f) {
 function switchView(name) {
   document.querySelectorAll(".nav").forEach((b) => b.classList.toggle("active", b.dataset.view === name));
   document.querySelectorAll(".view").forEach((v) => (v.hidden = v.id !== `view-${name}`));
+  showAiBanner();
+  if (name === "profile") loadModels().catch((e) => say(String(e))); // Ollama may have started since
 }
+// What the AI still needs, with a way to the downloads (in Profile, the AI engine card says it).
+function showAiBanner() { $("ai-banner").hidden = !$("ai-text").textContent || !$("view-profile").hidden; }
+$("ai-open").onclick = () => { switchView("profile"); $("p-ai").closest(".card").scrollIntoView({ block: "nearest" }); };
 document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
 
 $("logout").onclick = async () => {
@@ -335,10 +343,13 @@ $("logout").onclick = async () => {
 // AI engine: "builtin" (downloaded models in the app) or "ollama" (the user's own models).
 // Built-in mode: chat with the built-in model or any Ollama model. Ollama mode: Ollama only.
 let offline = false;
+let modelsSeq = 0;
 async function loadModels() {
+  const seq = ++modelsSeq;
   const ai = await invoke("ai_status");
   let names = [];
   try { names = await invoke("models"); } catch (_) { /* Ollama not running */ }
+  if (seq !== modelsSeq) return; // the mode was switched meanwhile: the newer call draws the page
   const chat = names.filter((n) => !n.includes("embed"));
   const ollamaEmbed = names.some((n) => n.startsWith("nomic-embed-text"));
   const mode = ai.mode || "builtin";
@@ -355,34 +366,25 @@ async function loadModels() {
   // Search itself works in either mode with either copy (the app falls back to Ollama's).
   const canSearch = ai.embed || ollamaEmbed;
   const canAnswer = chat.length > 0 || (mode === "builtin" && ready.length > 0);
-  const searchOnly = { id: "search", label: "Search model", size: 0 };
-  const size = (m) => fmtGB(m.size + (ai.embed ? 0 : ai.embed_size));
-  let banner = "", picks = [];
+  let todo = "", status;
   if (mode === "builtin") {
     if (!canEmbed || !canAnswer) {
-      if (offline) banner = "The built-in AI models are not downloaded yet: connect to the internet and log in again to set them up.";
-      else if (phone) { banner = "Set up the built-in AI: download one model, once. Uploading and answers need it."; picks = ai.builtin; }
-      else if (canAnswer) {
-        banner = "Set up search: a one-time download. Answers can use your Ollama models, or download Qwen3 4B as well.";
-        picks = [searchOnly, ai.builtin[0]];
-      } else { banner = `Set up the built-in AI: a one-time ${size(ai.builtin[0])} download. Uploading and answers need it.`; picks = [ai.builtin[0]]; }
+      if (offline) todo = "The built-in AI models are not downloaded yet: connect to the internet and log in again to set them up.";
+      else if (canAnswer) todo = "Download the search model to add documents. Answers can use your Ollama models, or download Qwen3 4B as well.";
+      else todo = `Download ${phone ? "a model" : ai.builtin[0].label} to set up the built-in AI. Uploading and answers need it.`;
     }
-    $("p-ai").textContent = canEmbed && canAnswer
-      ? `${ready.length ? ready.map((m) => m.label).join(" and ") : "Your Ollama models"} (answers) and nomic-embed-text v1.5 (search), running on this device.` +
-        (phone || !ready.length ? "" : " Ollama models also appear in the chat list.")
-      : phone ? "No model downloaded yet: pick one below." : "Not set up yet.";
+    status = `${ready.length ? ready.map((m) => m.label).join(" and ") : "Your Ollama models"} (answers) and nomic-embed-text v1.5 (search), running on this device.` +
+      (phone || !ready.length ? "" : " Ollama models also appear in the chat list.");
   } else {
-    if (!names.length) banner = "Ollama mode: Ollama is not running on this computer. Start it, then reopen Profile or log in again.";
-    else if (!canEmbed) {
-      banner = "Ollama mode: search needs nomic-embed-text. Download the app's copy here, or run  ollama pull nomic-embed-text  and log in again.";
-      if (!offline) picks = [searchOnly];
-    } else if (!chat.length) banner = "Ollama mode: no chat model installed. Run e.g.  ollama pull qwen3:4b";
-    $("p-ai").textContent = `Answers use your Ollama models; search uses ${ai.embed ? "nomic-embed-text v1.5 inside the app" : "Ollama's nomic-embed-text"}.`;
+    if (!names.length) todo = "Ollama is not running on this computer. Start it, then open Profile again.";
+    else if (!canEmbed) todo = "Search needs nomic-embed-text: download the app's copy, or run  ollama pull nomic-embed-text  and open Profile again.";
+    else if (!chat.length) todo = "No chat model is installed in Ollama. Run e.g.  ollama pull qwen3:4b  and open Profile again.";
+    status = `Answers use your Ollama models; search uses ${ai.embed ? "nomic-embed-text v1.5 inside the app" : "Ollama's nomic-embed-text"}.`;
   }
-  $("ai-banner").hidden = !banner;
-  $("ai-text").textContent = banner;
-  $("ai-pick").replaceChildren(...picks.map((m) =>
-    button(`${m.id === "search" ? "Search model only" : modelName(m)} · ${size(m)}`, "primary", (b) => downloadModel(m, b))));
+  $("p-ai").textContent = todo || status;
+  $("ai-text").textContent = todo;
+  showAiBanner();
+  renderDownloads(ai, mode, mode === "ollama" && ollamaEmbed);
   for (const id of ["add", "add2"]) $(id).disabled = offline || !canSearch;
   imageSetup(ai);
 
@@ -402,7 +404,6 @@ async function loadModels() {
   const pick = [ai.model, mode === "builtin" ? ready[0]?.id : null].find(pickable);
   if (pick) sel.value = pick;
   sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
-  renderPhoneModels(phone && mode === "builtin" && !offline ? ai : null);
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
   if (canSearch && canAnswer) warm();
@@ -414,26 +415,44 @@ $("model").addEventListener("change", () => {
   warm();
 });
 
-// Profile: optional extra built-in models (phones: Qwen3 0.6B, faster but less accurate).
 const modelName = (m) => m.label + (m.id === "builtin-fast" ? " · fast" : phone ? " · better answers" : "");
-async function downloadModel(m, btn) {
-  await run(btn, "Downloading…", async () => {
-    const t = startTask("setup");
-    try { await invoke("ai_download", { model: m.id, task: t.id }); } finally { endTask(t); }
+const downloading = new Set(); // model ids, so a redrawn row still shows its download running
+async function downloadModel(m) {
+  downloading.add(m.id);
+  const t = startTask("setup", "", true);
+  const row = loadModels();
+  await run(null, "", async () => {
+    await row;
+    await invoke("ai_download", { model: m.id, task: t.id });
     say(`${m.label} is ready.`, true);
-    await loadModels();
   });
+  downloading.delete(m.id); endTask(t);
+  await run(null, "", loadModels);
 }
-// Profile on phones: each built-in model with its download button or "Downloaded".
-function renderPhoneModels(ai) {
-  const about = { "builtin": "better answers, slower", "builtin-fast": "answers about 3× sooner, less accurate" };
-  $("p-extra").replaceChildren(...(ai ? ai.builtin.map((m) => {
+// Profile, AI engine card: every model the app can download for this mode, always listed, each
+// with its download button, "Downloading…" or "Downloaded".
+function renderDownloads(ai, mode, optional) {
+  const about = {
+    "builtin": phone ? "better answers, slower" : "writes the answers",
+    "builtin-fast": "answers about 3× sooner, less accurate",
+    "search": optional ? "optional, Ollama already has its own copy" : "finds the right passages; needed to add documents",
+  };
+  const search = { id: "search", label: "nomic-embed-text v1.5", size: ai.embed_size, ready: ai.embed };
+  const rows = mode === "builtin" ? [...ai.builtin, search] : [search];
+  $("p-extra").replaceChildren(...rows.map((m) => {
     const row = el("div", "extra-model");
-    row.append(el("span", "", `${m.label}: ${about[m.id] || ""}`));
+    const withSearch = m !== search && !ai.embed; // a chat model brings the search model along
+    row.append(el("span", "", `${m.label}: ${about[m.id]}`));
     if (m.ready) row.append(el("span", "muted small", "Downloaded"));
-    else row.append(button(`Download ${fmtGB(m.size + (ai.embed ? 0 : ai.embed_size))}`, "", (b) => downloadModel(m, b)));
+    else if (downloading.has(m.id)) row.append(el("span", "muted small", "Downloading…"));
+    else {
+      const b = button(`Download ${fmtGB(m.size + (withSearch ? ai.embed_size : 0))}${withSearch ? " (with search model)" : ""}`, "primary", () => downloadModel(m));
+      b.setAttribute("aria-label", `${b.textContent}: ${m.label}`);
+      b.disabled = offline;
+      row.append(b);
+    }
     return row;
-  }) : []));
+  }));
 }
 
 // ---------------------------------------------------------------- upload

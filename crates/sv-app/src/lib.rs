@@ -640,7 +640,8 @@ fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
     // "search": only the search model, for answers from Ollama. "images": image search, which
     // the user turns on in Images (nothing is downloaded for it before that).
     let mut files = vec![local_ai::EMBED];
-    if model.as_deref() == Some("images") {
+    let images = model.as_deref() == Some("images");
+    if images {
         files = local_ai::CLIP.to_vec();
     } else if model.as_deref() != Some("search") {
         files.push(
@@ -648,7 +649,16 @@ fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
                 .ok_or("unknown built-in model")?,
         );
     }
+    // Two downloads can want the same file (each chat model brings the search model), and both
+    // would write its .part file: one at a time, with image search on its own.
+    static BUSY: [Mutex<()>; 2] = [Mutex::new(()), Mutex::new(())];
     for (i, m) in files.iter().enumerate() {
+        if local_ai::ready(&dir, m) {
+            continue;
+        }
+        let _one = BUSY[usize::from(images)]
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let p = progress(&app, task, "setup", m.label, i, files.len());
         p("downloading", Some(0));
         local_ai::download(&dir, m, &|done, total| {
