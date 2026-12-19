@@ -1,5 +1,5 @@
 //! Local RAG salvaged from the old MPR6 code (`final_try/js/rag.js`, `embedding.js`):
-//! 300-word chunks with 50-word overlap, cosine top-5, the same grounded prompt.
+//! 300-word chunks with 50-word overlap, cosine top-5 (3 on phones), the same grounded prompt.
 //! Embeddings and chat come from the built-in model (`local_ai`) or a loopback-only Ollama.
 
 use std::time::Duration;
@@ -11,7 +11,9 @@ use crate::{Result, err, is_loopback, split_origin};
 
 pub const CHUNK_WORDS: usize = 300;
 pub const CHUNK_OVERLAP: usize = 50;
-pub const TOP_K: usize = 5;
+/// Excerpts per question. Phones read about 100 tokens a second, so they get fewer: in `bench/`
+/// three answer as well as five with 40% less to read, while two start to miss answers.
+pub const TOP_K: usize = if cfg!(target_os = "android") { 3 } else { 5 };
 pub const EMBED_MODEL: &str = "nomic-embed-text";
 pub const DEFAULT_CHAT_MODEL: &str = "gemma3:4b";
 pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
@@ -66,6 +68,42 @@ pub fn top_k<'a>(
     scored.sort_by(|a, b| b.1.total_cmp(&a.1));
     scored.truncate(k);
     scored
+}
+
+/// The excerpts for the prompt, best first. Neighbouring chunks of one document share
+/// `CHUNK_OVERLAP` words: they are joined, so the model does not read those words twice.
+/// `hits` are indices into `chunks` (document, text), which keeps each document's chunks in order.
+pub fn excerpts<D: PartialEq>(
+    hits: &[usize],
+    chunks: impl Fn(usize) -> (D, String),
+) -> Vec<String> {
+    let mut left = hits.to_vec();
+    let mut out = Vec::new();
+    while !left.is_empty() {
+        let mut first = left[0];
+        while first > 0 && left.contains(&(first - 1)) && chunks(first - 1).0 == chunks(first).0 {
+            first -= 1;
+        }
+        let (doc, mut text) = chunks(first);
+        left.retain(|&i| i != first);
+        let mut next = first + 1;
+        while left.contains(&next) {
+            let (d, t) = chunks(next);
+            if d != doc {
+                break;
+            }
+            let words: Vec<&str> = t.split(' ').collect();
+            let shared = words[..CHUNK_OVERLAP.min(words.len())].join(" ");
+            match text.ends_with(&shared) {
+                true => text.push_str(&t[shared.len()..]),
+                false => text = format!("{text}\n\n{t}"),
+            }
+            left.retain(|&i| i != next);
+            next += 1;
+        }
+        out.push(text);
+    }
+    out
 }
 
 pub fn build_prompt(contexts: &[&str], question: &str) -> String {
@@ -127,7 +165,7 @@ impl Ollama {
         Ok(out)
     }
 
-    pub fn chat(&self, model: &str, contexts: &[&str], question: &str) -> Result<String> {
+    pub fn chat(&self, model: &str, prompt: &str) -> Result<String> {
         #[derive(Deserialize)]
         struct Msg {
             content: String,
@@ -143,7 +181,7 @@ impl Ollama {
             "options": {"temperature": 0.1},
             "messages": [
                 {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": build_prompt(contexts, question)},
+                {"role": "user", "content": prompt},
             ],
         });
         let r: R = self
@@ -229,6 +267,27 @@ mod tests {
         assert!(c[0].starts_with("0 1 ") && c[0].ends_with(" 299"));
         assert!(c[1].starts_with("250 ") && c[1].ends_with(" 549"));
         assert!(c[2].starts_with("500 ") && c[2].ends_with(" 599"));
+    }
+
+    #[test]
+    fn neighbouring_excerpts_are_joined_without_repeats() {
+        let words: Vec<String> = (0..800).map(|i| format!("w{i}")).collect();
+        let a = chunk(&words.join(" ")); // w0..299, w250..549, w500..799
+        let b = chunk("another document");
+        let all: Vec<(u8, String)> = a
+            .into_iter()
+            .map(|t| (1, t))
+            .chain(b.into_iter().map(|t| (2, t)))
+            .collect();
+        let get = |i: usize| all[i].clone();
+        // best hit first, whichever of its neighbours was found
+        let e = excerpts(&[1, 3, 0, 2], get);
+        assert_eq!(e, [words.join(" "), "another document".into()]);
+        // not neighbours: kept apart, in rank order
+        assert_eq!(excerpts(&[2, 0], get), [all[2].1.clone(), all[0].1.clone()]);
+        // neighbours in the list, but different documents
+        assert_eq!(excerpts(&[3, 2], get), [all[3].1.clone(), all[2].1.clone()]);
+        assert!(excerpts(&[], get).is_empty());
     }
 
     #[test]

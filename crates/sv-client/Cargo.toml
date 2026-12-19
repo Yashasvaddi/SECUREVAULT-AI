@@ -33,9 +33,10 @@ keyring = { version = "4.2.0", default-features = false, features = ["v1", "wind
 [target.'cfg(not(target_os = "android"))'.dependencies]
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["vulkan"] }
 
-# Android: CPU only, C++ runtime linked in so the APK needs no libc++_shared.so.
+# Android: CPU only. `dynamic-backends` builds llama.cpp's CPU code once per ARM generation and
+# picks the best one for the phone when the app starts; sv-app/build.rs puts them in the APK.
 [target.'cfg(target_os = "android")'.dependencies]
-llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["android-static-stdcxx"] }
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["android-shared-stdcxx", "dynamic-backends"] }
 
 [lints]
 workspace = true

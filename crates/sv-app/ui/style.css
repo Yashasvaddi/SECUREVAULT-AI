@@ -230,7 +230,9 @@ label.check input { width: 17px; height: 17px; padding: 0; accent-color: var(--s
 .msg.agent.thinking p { color: var(--muted); }
 .msg.agent.thinking p::after { content: ""; animation: dots 1.2s steps(4) infinite; }
 @keyframes dots { 0% { content: ""; } 25% { content: "."; } 50% { content: ".."; } 75% { content: "..."; } }
-.took { margin-top: 8px; font-size: .72rem; color: var(--muted); white-space: normal; }
+.took { margin-top: 8px; font-size: .72rem; color: var(--muted); white-space: pre-line; }
+.took summary { cursor: pointer; }
+.msg .stop { margin-top: 10px; }
 .sources { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); display: flex; flex-direction: column; gap: 6px; white-space: normal; }
 .source { display: flex; justify-content: space-between; gap: 10px; align-items: center; font-size: .8rem; padding: 5px 5px 5px 12px;
   border-radius: 11px; background: rgba(255,255,255,.6); border: 1px solid var(--line); }

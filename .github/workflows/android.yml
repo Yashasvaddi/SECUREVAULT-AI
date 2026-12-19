@@ -56,6 +56,11 @@ jobs:
         run: |
           tauri android init --ci
           cp android/MainActivity.kt gen/android/app/src/main/java/ai/securevault/salvage/MainActivity.kt
+          # llama.cpp picks its CPU library from a folder, so Android must unpack them.
+          sed -i 's/^android {$/android {\n    packaging.jniLibs.useLegacyPackaging = true/' gen/android/app/build.gradle.kts
+          grep -q useLegacyPackaging gen/android/app/build.gradle.kts
+          # llama-cpp-sys copies its libraries here, and new Cargo versions do not make the folder.
+          mkdir -p ../../target/aarch64-linux-android/release/build/deps
           tauri android build --apk --target aarch64 --ci
 
       # Saved right after the build, so a later failure (e.g. signing) still keeps it.

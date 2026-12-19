@@ -406,10 +406,17 @@ async function loadModels() {
   sel.hidden = phone && sel.options.length < 2; // phones: a picker only when there is a choice
   const ul = $("p-models");
   ul.replaceChildren(...(names.length ? names.map((n) => el("li", "", n)) : [el("li", "muted", "Ollama is not running or has no models.")]));
-  if (canSearch && canAnswer) warm();
+  aiReady = canSearch && canAnswer;
+  if (aiReady) warm();
 }
+let aiReady = false;
 // Load the models in the background, so the first question does not wait for them.
 function warm() { invoke("ai_warm", { model: $("model").value }).catch(() => {}); }
+// A phone in the background gives the model's memory back, and loads it again on return.
+if (phone) document.addEventListener("visibilitychange", () => {
+  if (!aiReady) return;
+  if (document.hidden) invoke("ai_rest").catch(() => {}); else warm();
+});
 $("model").addEventListener("change", () => {
   invoke("set_ai_model", { model: $("model").value }).catch(() => {});
   warm();
@@ -712,21 +719,52 @@ function agentMsg(text) {
   m.append(el("strong", "", "Vault"), el("p", "", text));
   return m;
 }
+// What happens while a question is answered, and the answer as it is written.
+let asking = null; // { id, p, box }
+const atBottom = (c) => c.scrollHeight - c.scrollTop - c.clientHeight < 60;
+window.__TAURI__.event.listen("answer", ({ payload: a }) => {
+  if (!asking || a.task !== asking.id) return;
+  const chat = $("chat"), follow = atBottom(chat);
+  if (a.text) asking.box.classList.remove("thinking");
+  asking.p.textContent = a.text || (a.stage === "loading" ? "Getting the AI ready" : `Reading your documents${a.pct ? ` · ${a.pct}%` : ""}`);
+  if (follow) chat.scrollTop = chat.scrollHeight;
+});
+const secs = (ms) => `${(ms / 1000).toFixed(1)} s`;
+// Where the time went. Numbers only, so it is safe to share in a screenshot.
+function timing(total, t) {
+  if (!t.prompt_tokens) return el("div", "took", `Answered in ${secs(total)}`);
+  const d = el("details", "took");
+  d.append(el("summary", "", `Answered in ${secs(total)}`));
+  d.append(el("div", "", [
+    `First word after ${secs(t.first_token_ms)}`,
+    `Loading the AI: ${secs(t.load_ms)}`,
+    `Searching: ${secs(t.embed_ms + t.search_ms)}`,
+    `Reading ${t.prompt_tokens} tokens: ${secs(t.read_ms)}`,
+    `Writing ${t.answer_tokens} tokens: ${secs(t.write_ms)} (${t.tokens_per_s.toFixed(1)} per second)`,
+    t.peak_mb ? `Most memory used: ${t.peak_mb} MB` : "",
+  ].filter(Boolean).join("\n")));
+  return d;
+}
 $("form-ask").addEventListener("submit", (e) => {
   e.preventDefault();
   const f = e.target;
   const q = f.question.value.trim();
-  if (!q) return;
+  if (!q || asking) return;
   const chat = $("chat");
   const u = el("div", "msg user"); u.append(el("strong", "", "You"), el("p", "", q));
   const thinking = agentMsg("Thinking"); thinking.classList.add("thinking");
+  const id = ++taskSeq;
+  asking = { id, box: thinking, p: thinking.querySelector("p") };
+  let stopped = false;
+  thinking.append(button("Stop", "stop", (b) => { stopped = b.disabled = true; invoke("cancel", { task: id }).catch(() => {}); }));
   chat.append(u, thinking); chat.scrollTop = chat.scrollHeight;
   f.question.value = "";
   run(e.submitter, "…", async () => {
     const t0 = performance.now();
-    const a = await invoke("ask", { question: q, model: f.model.value });
-    const m = agentMsg(a.answer);
-    m.append(el("div", "took", `Answered in ${((performance.now() - t0) / 1000).toFixed(1)} s`));
+    const a = await invoke("ask", { question: q, model: f.model.value, task: id });
+    const follow = atBottom(chat);
+    const m = agentMsg(a.answer || (stopped ? "Stopped." : "No answer."));
+    m.append(timing(performance.now() - t0, a.timing));
     const src = el("div", "sources");
     for (const s of a.sources.filter((s, i, all) => all.findIndex((x) => x.doc_id === s.doc_id) === i)) {
       const row = el("div", "source");
@@ -735,7 +773,8 @@ $("form-ask").addEventListener("submit", (e) => {
     }
     if (a.sources.length) m.append(src);
     thinking.replaceWith(m);
-  }, (err) => thinking.replaceWith(agentMsg("Error: " + err)));
+    if (follow) chat.scrollTop = chat.scrollHeight;
+  }, (err) => thinking.replaceWith(agentMsg("Error: " + err))).finally(() => { asking = null; });
   chat.scrollTop = chat.scrollHeight;
 });
 $("form-ask").question.addEventListener("keydown", (e) => {

@@ -4899,6 +4899,7 @@ name = "sv-app"
 version = "0.1.9"
 dependencies = [
  "base64ct",
+ "llama-cpp-sys-2",
  "serde",
  "serde_json",
  "sv-client",

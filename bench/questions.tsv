@@ -1,0 +1,25 @@
+# kind	source document	accepted answers (| between alternatives, all lower case)	question
+short	lease.md	1,450|1450	How much is the monthly rent for the flat?
+short	lease.md	27|twenty-seven	Which parking space comes with the flat?
+short	lease.md	osei	Who do I contact for emergency repairs in the flat?
+short	lease.md	two months|2 months	How much notice is needed to end the lease early?
+short	car-insurance.md	400	What is the total excess on a claim for damage to the car?
+short	car-insurance.md	21 days	How long can I keep the courtesy car?
+short	car-insurance.md	crime reference	What do I need from the police before a theft claim?
+short	employment-contract.md	27	How many days of paid holiday does Sofia get?
+short	employment-contract.md	three months|3 months	What is Sofia's notice period after probation?
+short	employment-contract.md	10 am|10am	What are the core hours at Brightwater?
+short	lisbon-trip.md	qx7lmr	What is the booking reference for the flight to Lisbon?
+short	lisbon-trip.md	shellfish	What is Leo allergic to?
+short	lisbon-trip.md	9:11	When does the train to Sintra leave?
+short	dishwasher-manual.md	drain	What does code E2 mean on the dishwasher?
+short	dishwasher-manual.md	50	At what temperature does the Eco program run?
+short	dishwasher-manual.md	two years|2 years	How long is the dishwasher guarantee?
+short	community-minutes.md	55	What does a full allotment plot cost?
+short	community-minutes.md	14 to 5|14-5|14	How did members vote on the gate lock?
+short	community-minutes.md	19 january|january 19	When is the next allotment meeting?
+none	-	not found	What is the name of Sofia's dentist?
+none	-	not found	How much does the gym membership cost?
+medium	lease.md	deposit|carpet|keys	Explain what the tenants must do and what happens to the deposit when the lease ends.
+medium	lisbon-trip.md	sintra|fado|cascais	Summarise the plan for each day of the Lisbon trip.
+multi	car-insurance.md	crime|48 hours|14 days	Compare the deadlines for car insurance claims, work expense claims and reporting a leak in the flat.

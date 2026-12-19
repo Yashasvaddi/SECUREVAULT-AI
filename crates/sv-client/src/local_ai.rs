@@ -123,13 +123,62 @@ pub fn chat_model(name: &str) -> Option<ModelFile> {
 }
 
 const EMBED_CTX: u32 = 2048;
-// Phones: half the context, so the KV cache stays near 0.5 GB (5 excerpts + answer fit).
+// The longest prompt + answer allowed. Each question only gets as much context as it needs.
 const CHAT_CTX: u32 = if cfg!(target_os = "android") {
     4096
 } else {
     8192
 };
 const MAX_ANSWER: usize = 1024;
+/// Prompt tokens read between two progress reports; also how soon Stop is noticed.
+const READ_STEP: usize = 512;
+
+/// What a running `chat` is doing, for the UI.
+pub enum Step<'a> {
+    /// Loading the model into memory.
+    Loading,
+    /// Prompt tokens read so far, of how many.
+    Reading(usize, usize),
+    /// The answer so far.
+    Text(&'a str),
+}
+
+/// Where one question's time went, in milliseconds. Numbers only: never any text.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct Timing {
+    /// Waiting for the chat model to load; about 0 when it was already in memory.
+    pub load_ms: f64,
+    /// Embedding the question (includes loading the search model, if it was not in memory).
+    pub embed_ms: f64,
+    pub search_ms: f64,
+    pub prompt_ms: f64,
+    pub context_ms: f64,
+    pub prompt_tokens: usize,
+    pub read_ms: f64,
+    /// From the question to the first answer token.
+    pub first_token_ms: f64,
+    pub answer_tokens: usize,
+    pub write_ms: f64,
+    pub tokens_per_s: f64,
+    pub total_ms: f64,
+    /// The most memory this process has ever used (Android and Linux only).
+    pub peak_mb: Option<u64>,
+}
+
+pub(crate) fn ms(t: Instant) -> f64 {
+    t.elapsed().as_secs_f64() * 1e3
+}
+
+/// `VmHWM` from /proc, where there is one.
+pub fn peak_mb() -> Option<u64> {
+    let s = fs::read_to_string("/proc/self/status").ok()?;
+    let kb = s.lines().find_map(|l| l.strip_prefix("VmHWM:"))?;
+    kb.trim()
+        .trim_end_matches(" kB")
+        .parse::<u64>()
+        .ok()
+        .map(|k| k / 1024)
+}
 
 pub fn path(dir: &Path, m: &ModelFile) -> PathBuf {
     dir.join(m.file)
@@ -261,6 +310,8 @@ fn sha256_matches(file: &Path, want: &str) -> Result<bool> {
 fn backend() -> Result<&'static LlamaBackend> {
     static B: OnceLock<std::result::Result<LlamaBackend, String>> = OnceLock::new();
     B.get_or_init(|| {
+        #[cfg(target_os = "android")]
+        llama_cpp_2::llama_backend::load_backends_from_path(&native_libs()?);
         LlamaBackend::init()
             .map(|mut b| {
                 b.void_logs();
@@ -270,6 +321,18 @@ fn backend() -> Result<&'static LlamaBackend> {
     })
     .as_ref()
     .map_err(|e| Error(format!("local AI failed to start: {e}")))
+}
+
+/// Where Android unpacked the app's libraries: the folder llama.cpp itself was loaded from.
+/// llama.cpp picks the fastest CPU library there that this phone can run.
+#[cfg(target_os = "android")]
+fn native_libs() -> std::result::Result<PathBuf, String> {
+    let maps = fs::read_to_string("/proc/self/maps").map_err(|e| e.to_string())?;
+    maps.lines()
+        .filter_map(|l| l.split_whitespace().last())
+        .find_map(|f| f.strip_suffix("/libggml-base.so"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "llama.cpp's libraries are not unpacked".into())
 }
 
 /// Loaded models, and whether each runs on the GPU. They stay in memory for the life of the
@@ -312,6 +375,21 @@ pub fn unload_chat(dir: &Path) -> Result<()> {
     let mut cache = cache()?;
     for (_, m) in CHAT_MODELS {
         cache.remove(&path(dir, m));
+    }
+    Ok(())
+}
+
+/// Give back a resting phone's memory: drop the chat models no question is using.
+pub fn rest(dir: &Path) -> Result<()> {
+    let mut cache = cache()?;
+    for (_, m) in CHAT_MODELS {
+        let file = path(dir, m);
+        if cache
+            .get(&file)
+            .is_some_and(|m| Arc::strong_count(&m.0) == 1)
+        {
+            cache.remove(&file);
+        }
     }
     Ok(())
 }
@@ -375,36 +453,47 @@ pub fn embed(file: &Path, prefix: &str, texts: &[String]) -> Result<Vec<Vec<f32>
     Ok(out)
 }
 
-/// One chat turn with the model's own chat template; returns the answer text.
-pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
+/// One chat turn with the model's own chat template; returns the answer and its timing.
+/// `step` hears about progress and returns false to stop early (the answer so far is returned).
+pub fn chat(
+    file: &Path,
+    system: &str,
+    user: &str,
+    step: &mut dyn FnMut(Step) -> bool,
+) -> Result<(String, Timing)> {
+    let start = Instant::now();
+    let mut t = Timing::default();
+    step(Step::Loading);
     let gpu = model(file)?;
-    let mut cpu = None;
-    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
-    let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
-    let tmpl = model.chat_template(None).map_err(ai_err)?;
-    let msgs = [
-        LlamaChatMessage::new("system".into(), system.into()).map_err(ai_err)?,
-        // Qwen3 1.7B thinks out loud unless told not to; the 4B Instruct never does.
-        LlamaChatMessage::new("user".into(), no_think(user)).map_err(ai_err)?,
-    ];
-    let prompt = model
-        .apply_chat_template(&tmpl, &msgs, true)
-        .map_err(ai_err)?;
-    let vocab = model.vocab();
-    let toks = vocab.tokenize(prompt.as_bytes(), false, true);
+    t.load_ms = ms(start);
+
+    let vocab = gpu.0.vocab();
+    let toks = vocab.tokenize(chat_prompt(&gpu.0, system, user)?.as_bytes(), false, true);
     if toks.len() + MAX_ANSWER > CHAT_CTX as usize {
         return err("the question and its context are too long for the local model");
     }
-    let n_batch = ctx.n_batch() as usize;
+    let at = Instant::now();
+    let mut cpu = None;
+    let params = LlamaContextParams::default()
+        .with_n_ctx(NonZeroU32::new((toks.len() + MAX_ANSWER) as u32))
+        .with_no_perf(false);
+    let (_, mut ctx) = context(file, &gpu, &mut cpu, params)?;
+    t.context_ms = ms(at);
+    t.prompt_tokens = toks.len();
 
-    // prompt, in n_batch pieces; logits only for its last token
-    let mut batch = LlamaBatch::new(n_batch, 1);
+    // the prompt, in pieces; logits only for its last token
+    let mut batch = LlamaBatch::new(READ_STEP, 1);
     let mut pos = 0i32;
-    for piece in toks.chunks(n_batch) {
+    for piece in toks.chunks(READ_STEP) {
+        if !step(Step::Reading(pos as usize, toks.len())) {
+            return Ok((String::new(), t));
+        }
         batch.clear();
-        for (i, t) in piece.iter().enumerate() {
+        for (i, tok) in piece.iter().enumerate() {
             let last = pos as usize + i + 1 == toks.len();
-            batch.add(*t, pos + i as i32, &[0], last).map_err(ai_err)?;
+            batch
+                .add(*tok, pos + i as i32, &[0], last)
+                .map_err(ai_err)?;
         }
         ctx.decode(&mut batch).map_err(ai_err)?;
         pos += piece.len() as i32;
@@ -416,18 +505,51 @@ pub fn chat(file: &Path, system: &str, user: &str) -> Result<String> {
         LlamaSampler::dist(1234),
     ]);
     let mut bytes = Vec::new();
-    for _ in 0..MAX_ANSWER {
+    for n in 0..MAX_ANSWER {
         let tok = sampler.sample(&ctx, batch.n_tokens() - 1);
+        if n == 0 {
+            t.first_token_ms = ms(start);
+        }
         if vocab.is_eog(tok) {
             break;
         }
         bytes.extend(vocab.token_to_piece(tok, false, None));
+        t.answer_tokens += 1;
+        let text = String::from_utf8_lossy(&bytes);
+        // a character may still be missing its last bytes
+        let text = strip_think(text.trim_end_matches('\u{FFFD}'));
+        if !text.starts_with("<think>") && !step(Step::Text(text)) {
+            break;
+        }
         batch.clear();
         batch.add(tok, pos, &[0], true).map_err(ai_err)?;
         pos += 1;
         ctx.decode(&mut batch).map_err(ai_err)?;
     }
-    Ok(strip_think(&String::from_utf8_lossy(&bytes)).to_string())
+    let perf = ctx.timings();
+    t.read_ms = perf.t_p_eval_ms();
+    t.write_ms = perf.t_eval_ms();
+    t.tokens_per_s = f64::from(perf.n_eval()) * 1e3 / perf.t_eval_ms().max(1e-3);
+    t.total_ms = ms(start);
+    let text = strip_think(&String::from_utf8_lossy(&bytes)).to_string();
+    Ok((text, t))
+}
+
+/// The full prompt text. A model that can think out loud (Qwen3 1.7B and 0.6B; its template has
+/// the switch) gets the empty thought its own template writes when thinking is off.
+fn chat_prompt(model: &LlamaModel, system: &str, user: &str) -> Result<String> {
+    let tmpl = model.chat_template(None).map_err(ai_err)?;
+    let msgs = [
+        LlamaChatMessage::new("system".into(), system.into()).map_err(ai_err)?,
+        LlamaChatMessage::new("user".into(), user.into()).map_err(ai_err)?,
+    ];
+    let mut prompt = model
+        .apply_chat_template(&tmpl, &msgs, true)
+        .map_err(ai_err)?;
+    if tmpl.to_str().is_ok_and(|t| t.contains("enable_thinking")) {
+        prompt.push_str("<think>\n\n</think>\n\n");
+    }
+    Ok(prompt)
 }
 
 /// Load `file` and run one small decode, so the first real question does not wait for the
@@ -438,21 +560,13 @@ pub fn warm(file: &Path, embedding: bool) -> Result<()> {
     }
     let gpu = model(file)?;
     let mut cpu = None;
-    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(CHAT_CTX));
+    let params = LlamaContextParams::default().with_n_ctx(NonZeroU32::new(256));
     let (model, mut ctx) = context(file, &gpu, &mut cpu, params)?;
     let toks = model.vocab().tokenize(b"Hello", false, true);
     let mut batch = LlamaBatch::new(toks.len().max(1), 1);
     batch.add_sequence(&toks, 0, false).map_err(ai_err)?;
     ctx.decode(&mut batch).map_err(ai_err)?;
     Ok(())
-}
-
-fn no_think(user: &str) -> String {
-    if cfg!(target_os = "android") {
-        format!("{user}\n/no_think")
-    } else {
-        user.to_string()
-    }
 }
 
 /// The answer without a leading `<think>…</think>` block (empty when thinking is off).

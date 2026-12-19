@@ -39,7 +39,7 @@ use zeroize::Zeroizing;
 use crate::drive::{DEFAULT_DRIVE, Drive, DriveFile};
 use crate::extract::{self, Kind};
 use crate::google::{self, GoogleConfig};
-use crate::local_ai;
+use crate::local_ai::{self, Step, Timing};
 use crate::rag::{self, DEFAULT_OLLAMA, Ollama};
 use crate::{Error, Result, err, new_uuid};
 
@@ -253,6 +253,7 @@ pub struct Source {
 pub struct Answer {
     pub answer: String,
     pub sources: Vec<Source>,
+    pub timing: Timing,
 }
 
 struct Chunk {
@@ -1269,8 +1270,15 @@ impl Vault {
         Ok(())
     }
 
-    /// Answer from the top-5 chunks across all indexed documents.
-    pub fn ask(&self, question: &str, model: &str) -> Result<Answer> {
+    /// Answer from the best `rag::TOP_K` chunks across all indexed documents. `step` as in `local_ai::chat`
+    /// (Ollama's answers arrive whole).
+    pub fn ask(
+        &self,
+        question: &str,
+        model: &str,
+        step: &mut dyn FnMut(Step) -> bool,
+    ) -> Result<Answer> {
+        let start = Instant::now();
         if self.chunks.is_empty() {
             return err("no searchable documents yet: add a TXT, MD, CSV, PDF or DOCX file first");
         }
@@ -1278,18 +1286,37 @@ impl Vault {
         let q = q
             .first()
             .ok_or_else(|| Error("no query embedding".into()))?;
+        let embed_ms = local_ai::ms(start);
+        let at = Instant::now();
         let hits = rag::top_k(q, self.chunks.iter().map(|c| c.vec.as_slice()), rag::TOP_K);
-        let contexts: Vec<&str> = hits
-            .iter()
-            .map(|(i, _)| self.chunks[*i].text.as_str())
-            .collect();
-        let answer = match (&self.s.ep.models, local_ai::chat_model(model)) {
-            (Some(dir), Some(m)) => local_ai::chat(
-                &local_ai::path(dir, &m),
-                rag::SYSTEM_PROMPT,
-                &rag::build_prompt(&contexts, question),
-            )?,
-            _ => self.ollama.chat(model, &contexts, question)?,
+        let search_ms = local_ai::ms(at);
+        let at = Instant::now();
+        let ranked: Vec<usize> = hits.iter().map(|h| h.0).collect();
+        let contexts = rag::excerpts(&ranked, |i| {
+            (self.chunks[i].doc, self.chunks[i].text.clone())
+        });
+        let contexts: Vec<&str> = contexts.iter().map(String::as_str).collect();
+        let prompt = rag::build_prompt(&contexts, question);
+        let prompt_ms = local_ai::ms(at);
+        let before = local_ai::ms(start);
+        let (answer, t) = match (&self.s.ep.models, local_ai::chat_model(model)) {
+            (Some(dir), Some(m)) => {
+                local_ai::chat(&local_ai::path(dir, &m), rag::SYSTEM_PROMPT, &prompt, step)?
+            }
+            _ => (self.ollama.chat(model, &prompt)?, Timing::default()),
+        };
+        let timing = Timing {
+            embed_ms,
+            search_ms,
+            prompt_ms,
+            first_token_ms: if t.answer_tokens > 0 {
+                before + t.first_token_ms
+            } else {
+                0.0
+            },
+            total_ms: local_ai::ms(start),
+            peak_mb: local_ai::peak_mb(),
+            ..t
         };
         let sources = hits
             .iter()
@@ -1308,7 +1335,11 @@ impl Vault {
                 }
             })
             .collect();
-        Ok(Answer { answer, sources })
+        Ok(Answer {
+            answer,
+            sources,
+            timing,
+        })
     }
 
     /// Images ranked for `query`: names that contain it first, then pictures CLIP thinks it

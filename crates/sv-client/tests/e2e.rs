@@ -692,7 +692,7 @@ fn google_create_store_view_unlock_elsewhere_delete() {
     assert!(v.read_text(&bin.doc.doc_id, &quiet).is_err());
     assert!(v.read(&bin.doc.doc_id, &quiet).unwrap().2.as_slice() == big.as_slice());
 
-    let a = v.ask("aaaa?", "m").unwrap();
+    let a = v.ask("aaaa?", "m", &mut |_| true).unwrap();
     assert_eq!(a.answer, "ok");
     assert_eq!(a.sources[0].name, "notes.txt");
     v.logout();
@@ -725,7 +725,10 @@ fn google_create_store_view_unlock_elsewhere_delete() {
         6,
         "the .sve file is gone from Drive"
     );
-    assert_eq!(p.ask("aaaa?", "m").unwrap().sources[0].name, "report.docx");
+    assert_eq!(
+        p.ask("aaaa?", "m", &mut |_| true).unwrap().sources[0].name,
+        "report.docx"
+    );
 
     // Another Google account sees no vault at all.
     assert!(!locked(&phone, ep, "g-bob").has_vault());
@@ -903,7 +906,10 @@ fn offline_unlock_lists_and_answers() {
     assert!(o.offline_mode());
     assert_eq!(o.docs().len(), 1);
     assert_eq!(o.profile().unwrap().display_name, "Erin");
-    assert_eq!(o.ask("aaaa?", "m").unwrap().sources[0].name, "notes.txt");
+    assert_eq!(
+        o.ask("aaaa?", "m", &mut |_| true).unwrap().sources[0].name,
+        "notes.txt"
+    );
     for r in [
         o.read(&id, &quiet).map(drop),
         o.add_bytes("x.txt", b"x", &quiet).map(drop),
@@ -929,7 +935,9 @@ fn ask_with_local_ollama() {
     assert!(r.note.is_none(), "{:?}", r.note);
     v.logout();
     let v = locked(&dir, &e.ep, "g-rag").unlock(PASS, false).unwrap();
-    let a = v.ask("Where does the team meet?", "gemma3:4b").unwrap();
+    let a = v
+        .ask("Where does the team meet?", "gemma3:4b", &mut |_| true)
+        .unwrap();
     eprintln!("answer: {}", a.answer);
     assert!(
         a.answer.to_lowercase().contains("lighthouse"),
@@ -960,7 +968,11 @@ fn ask_with_builtin_models() {
     assert!(r.note.is_none(), "{:?}", r.note);
     let t = std::time::Instant::now();
     let a = v
-        .ask("Where does the team meet?", sv_client::local_ai::BUILTIN)
+        .ask(
+            "Where does the team meet?",
+            sv_client::local_ai::BUILTIN,
+            &mut |_| true,
+        )
         .unwrap();
     eprintln!("answer ({:?}): {}", t.elapsed(), a.answer);
     assert!(
@@ -982,7 +994,12 @@ fn models_folder_without_search_model_uses_ollama() {
         .add_bytes("notes.txt", b"aaaa the ollama note", &quiet)
         .unwrap();
     assert!(r.note.is_none(), "{:?}", r.note);
-    assert_eq!(v.ask("what note?", "qwen3:4b").unwrap().answer, "ok");
+    assert_eq!(
+        v.ask("what note?", "qwen3:4b", &mut |_| true)
+            .unwrap()
+            .answer,
+        "ok"
+    );
 }
 
 #[test]
@@ -1060,7 +1077,7 @@ fn images_are_stored_previewed_and_found_by_name() {
     assert!(v.search_images("mountain").unwrap().is_empty());
     assert_eq!(&*v.read(&beach, &quiet).unwrap().2, &png[..]);
     assert!(
-        v.ask("when is the trip?", "qwen3:4b")
+        v.ask("when is the trip?", "qwen3:4b", &mut |_| true)
             .unwrap()
             .sources
             .iter()

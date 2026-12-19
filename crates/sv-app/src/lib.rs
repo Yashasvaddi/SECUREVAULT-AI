@@ -7,12 +7,13 @@
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
 
 use base64ct::{Base64, Encoding};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sv_client::local_ai;
+use sv_client::local_ai::{self, Step};
 use sv_client::{
     Answer, Device, DocInfo, Endpoints, GoogleConfig, ImageFolder, Profile, Session, SignIn, Vault,
 };
@@ -33,6 +34,8 @@ struct AppState {
     locked: Mutex<Option<Session>>,
     /// Tasks the user cancelled with ✕ (task ids come from the UI).
     cancelled: Mutex<HashSet<u64>>,
+    /// The phone app is in the background (`ai_rest`).
+    hidden: AtomicBool,
 }
 
 /// A running task: tells whether the user cancelled it, and forgets the id when done.
@@ -498,8 +501,33 @@ fn delete(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res
 }
 
 #[tauri::command(async)]
-fn ask(st: State<AppState>, question: String, model: String) -> Res<Answer> {
-    read_vault(&st, |v| v.ask(&question, &model))
+fn ask(
+    app: AppHandle,
+    st: State<AppState>,
+    question: String,
+    model: String,
+    task: u64,
+) -> Res<Answer> {
+    let task = Task { st: &st, id: task };
+    let answer = read_vault(&st, |v| {
+        v.ask(&question, &model, &mut |s| {
+            let _ = app.emit(
+                "answer",
+                match s {
+                    Step::Loading => json!({"task": task.id, "stage": "loading"}),
+                    Step::Reading(done, total) => {
+                        json!({"task": task.id, "stage": "reading", "pct": done * 100 / total.max(1)})
+                    }
+                    Step::Text(text) => json!({"task": task.id, "text": text}),
+                },
+            );
+            !task.cancelled()
+        })
+    });
+    if st.hidden.load(Ordering::SeqCst) {
+        let _ = models_dir(&app).map(|d| local_ai::rest(&d)); // kept loaded by this question
+    }
+    answer
 }
 
 /// Images matching `query` (names, and what they show once image search is on), best first.
@@ -695,7 +723,8 @@ fn ai_download(app: AppHandle, model: Option<String>, task: u64) -> Res<()> {
 /// the GPU of the other engine's chat model (both at once overflow a 6 GB GPU into shared
 /// memory, and every answer slows down several times).
 #[tauri::command(async)]
-fn ai_warm(app: AppHandle, model: String) -> Res<()> {
+fn ai_warm(app: AppHandle, st: State<AppState>, model: String) -> Res<()> {
+    st.hidden.store(false, Ordering::SeqCst);
     let dir = models_dir(&app)?;
     let builtin = local_ai::chat_model(&model);
     let ollama = sv_client::rag::Ollama::new(sv_client::rag::DEFAULT_OLLAMA).ok();
@@ -712,6 +741,19 @@ fn ai_warm(app: AppHandle, model: String) -> Res<()> {
     }
     if let Some(o) = ollama.filter(|_| builtin.is_none() && !model.is_empty()) {
         o.warm(&model).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The phone app went to the background: give back the chat model's memory (over 1 GB), or
+/// Android closes the app first when memory runs short, and the user has to sign in again.
+/// Waits a moment, so a quick look at another app costs no reload. `ai_warm` loads it again.
+#[tauri::command(async)]
+fn ai_rest(app: AppHandle, st: State<AppState>) -> Res<()> {
+    st.hidden.store(true, Ordering::SeqCst);
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    if st.hidden.load(Ordering::SeqCst) {
+        local_ai::rest(&models_dir(&app)?).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -774,7 +816,8 @@ pub fn run() {
             set_ai_mode,
             set_ai_model,
             ai_download,
-            ai_warm
+            ai_warm,
+            ai_rest
         ])
         .run(tauri::generate_context!());
     if let Err(e) = result {

@@ -25,6 +25,10 @@ serde_json.workspace = true
 tauri-plugin-opener = "2.7.3"
 base64ct.workspace = true
 
+# Only for its build metadata: where the llama.cpp libraries are (see build.rs).
+[target.'cfg(target_os = "android")'.dependencies]
+llama-cpp-sys-2 = { version = "=0.1.161", default-features = false }
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

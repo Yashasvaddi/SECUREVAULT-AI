@@ -1,0 +1,63 @@
+# Times llama.cpp on a real ARM processor with the CPU code of three phone generations, and with
+# different thread counts and model sizes. Phones differ, but the ratios show what is worth doing.
+# Runs when this file changes, or by hand. The results are the run's notices.
+name: arm-bench
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/arm-bench.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    env:
+      MODELS: https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/d7f544eead698dbd1f15126ef60b45a1e1933222
+    steps:
+      - name: Build llama.cpp three times, with the flags of the Android CPU libraries
+        run: |
+          lscpu | grep -E "Model name|^CPU\(s\)|Flags"
+          # the llama.cpp commit inside llama-cpp-sys-2 0.1.161, which the app uses
+          git init -q llama.cpp
+          git -C llama.cpp fetch -q --depth 1 https://github.com/ggml-org/llama.cpp d81235049384534c167caea52b85a694f6103d14
+          git -C llama.cpp checkout -q FETCH_HEAD
+          src=llama.cpp
+          build() {
+            cmake -S "$src" -B "$1" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DGGML_NATIVE=OFF \
+              -DGGML_CPU_ARM_ARCH="$2" -DGGML_LLAMAFILE=OFF -DGGML_OPENMP=OFF -DLLAMA_CURL=OFF \
+              -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF > "$1.log"
+            cmake --build "$1" --target llama-bench -j 4 >> "$1.log" || { tail -40 "$1.log"; exit 1; }
+          }
+          build base armv8-a
+          build dotprod armv8.2-a+dotprod+fp16
+          build i8mm armv8.2-a+dotprod+fp16+i8mm
+      - name: Models
+        run: |
+          while read -r sum name; do
+            curl -sSfL --retry 5 -O "$MODELS/$name"
+            echo "$sum  $name" | sha256sum -c
+          done <<'LIST'
+          b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897 Qwen3-1.7B-Q4_K_M.gguf
+          c876f159707a4e4f70e045106c69db15bfc935a4981706fd4f65c6e7ea1e81c5 Qwen3-1.7B-Q4_0.gguf
+          b0949de5b2e06cbed6aa96517f9bd8afb334584b6f95ee83479292ff4bdd8ed3 Qwen3-1.7B-Q5_K_M.gguf
+          0becaa825564295d82e9af4d008bca5f8b7f5f73bf1c6a0b58f7c53ef26b47fd Qwen3-1.7B-Q8_0.gguf
+          LIST
+      - name: Measure (tokens per second, reading 512 and writing 32)
+        run: |
+          show() {
+            echo "$1"; shift
+            out=$("$@" -p 512 -n 32 -r 2 -o md 2>/dev/null); echo "$out"
+            title=$(basename "$(dirname "$(dirname "$1")")")
+            echo "::notice title=$title::${out//$'\n'/%0A}"
+          }
+          km="-m Qwen3-1.7B-Q4_K_M.gguf"
+          show "old phones' code, which the app used everywhere" base/bin/llama-bench $km -t 4
+          show "dotprod" dotprod/bin/llama-bench $km -t 4
+          show "i8mm, threads" i8mm/bin/llama-bench $km -t 1,2,3,4
+          show "i8mm, model sizes" i8mm/bin/llama-bench -t 4 -m Qwen3-1.7B-Q4_0.gguf -m Qwen3-1.7B-Q5_K_M.gguf -m Qwen3-1.7B-Q8_0.gguf
+          show "i8mm, micro-batch" i8mm/bin/llama-bench $km -t 4 -ub 128,256,512

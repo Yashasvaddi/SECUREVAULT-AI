@@ -80,6 +80,16 @@ set SV_MODELS=%LOCALAPPDATA%\ai.securevault.salvage\models
 build.cmd test -p sv-client --test e2e -- --ignored builtin
 ```
 
+`bench/` holds made-up documents and questions with known answers. This times each step of the
+built-in AI and checks its answers (add `old`, `k=5` or `only=short` to compare; set
+`GGML_DISABLE_VULKAN=1` to time the CPU):
+
+```bat
+build.cmd run -p sv-client --example ai_bench -- <search model.gguf> <chat model.gguf> bench
+```
+
+In the app, tap "Answered in … s" under an answer to see where its time went.
+
 ## Releasing
 
 The workflow in `.github/workflows/release.yml` builds the installer on a GitHub Windows
