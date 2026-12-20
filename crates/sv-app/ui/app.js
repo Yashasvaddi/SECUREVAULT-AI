@@ -78,8 +78,7 @@ const STAGES = {
     ["encrypting", "Encrypting on this device"], ["uploading", "Uploading to Google Drive"], ["indexing", "Saving the encrypted index"]],
   read: [["downloading", "Downloading from Google Drive"], ["decrypting", "Decrypting on this device"]],
   setup: [["downloading", "Downloading"], ["verifying", "Checking the file"]],
-  delete: [["removing", "Removing it from Google Drive"], ["marking", "Marking it deleted"],
-    ["erasing", "Erasing its text and embeddings"], ["indexing", "Saving the search index"]],
+  delete: [["removing", "Removing from Google Drive"], ["erasing", "Erasing text and embeddings"]],
 };
 const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI", delete: "Deleting from your vault" };
 const tasks = new Map();
@@ -133,6 +132,10 @@ window.__TAURI__.event.listen("progress", ({ payload: p }) => {
   if (!t.card.isConnected) $("tasks").append(t.card);
   const file = t.card.querySelector(".t-file");
   if (p.op === "upload") file.textContent = p.total > 1 ? `File ${p.index} of ${p.total}: ${p.file}` : p.file;
+  if (p.op === "delete") {
+    t.at = p.index; showDeleting(t);
+    return stepTask(t, p.stage, p.stage === "removing" ? Math.round(100 * p.index / p.total) : null);
+  }
   if (p.op === "setup") file.textContent = `Model ${p.index + 1} of ${p.total}: ${p.file}`;
   stepTask(t, p.stage, p.pct);
 });
@@ -571,22 +574,47 @@ function renderFiles(all) {
     box.append(card);
   }
 }
+// One card for all deletes. Files chosen while it works join it, and the next round takes them
+// together: the search index is rewritten once per round, not once per file.
+const deleting = []; // everything on the card, finished ones first
+function showDeleting(t) {
+  const k = t.from + Math.min(t.at, t.count - 1), n = deleting.length;
+  t.card.querySelector(".t-file").textContent = n > 1 ? `File ${k + 1} of ${n}: ${deleting[k].name}` : deleting[k].name;
+}
+async function deleteDoc(d) {
+  if (deleting.push(d) > 1) return; // the loop below is running and picks it up
+  const t = startTask("delete", "", true);
+  let error = "";
+  for (let done = 0; done < deleting.length; done += t.count) {
+    const round = deleting.slice(done);
+    Object.assign(t, { from: done, at: 0, count: round.length });
+    showDeleting(t); stepTask(t, null, null);
+    try { await invoke("delete", { docIds: round.map((x) => x.doc_id), task: t.id }); } catch (e) { error = String(e); }
+    try { renderFiles(await invoke("list")); } catch (e) { error = String(e); }
+  }
+  const all = deleting.splice(0);
+  endTask(t);
+  if (!error) return say(`Deleted ${all.length > 1 ? `${all.length} files` : d.name} from Drive and the search index.`, true);
+  renderFiles(docs); // their Delete buttons work again
+  const left = all.filter((x) => docs.some((y) => y.doc_id === x.doc_id)).map((x) => x.name);
+  say(left.length ? `Could not delete ${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""}: ${error}` : error);
+}
 // Save (decrypted copy) and Delete, for documents and images alike.
 function saveDelete(d) {
+  const going = deleting.some((x) => x.doc_id === d.doc_id);
+  const del = button(going ? "Deleting…" : "Delete", "danger", () => {
+    const what = d.kind === "image" ? "its preview and search data are" : "its text and embeddings are";
+    if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and ${what} erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
+    del.disabled = true; del.textContent = "Deleting…";
+    deleteDoc(d);
+  });
+  del.disabled = going;
   return [button("Save", "", (b) => run(b, "…", async () => {
     let saved;
     const t = startTask("read", d.name); // shown once the save dialog is answered
     try { saved = await invoke("save_as", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
     if (saved && !t.cancelled) say(`Saved ${d.name} (decrypted).`, true);
-  })),
-  button("Delete", "danger", (b) => {
-    const what = d.kind === "image" ? "its preview and search data are" : "its text and embeddings are";
-    if (!confirm(`Delete "${d.name}"?\n\nIt is removed from your Google Drive and ${what} erased from the search index, in Drive and on ${device}. This cannot be undone.`)) return;
-    return run(b, "Erasing…", async () => {
-      const t = startTask("delete", d.name, true);
-      try { await invoke("delete", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
-      renderFiles(await invoke("list")); say(`Deleted ${d.name} from Drive and the search index.`, true); });
-  })];
+  })), del];
 }
 
 // ---------------------------------------------------------------- images

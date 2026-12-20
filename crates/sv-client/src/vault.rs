@@ -46,7 +46,7 @@ use crate::{Error, Result, err, new_uuid};
 const BV: u64 = 1;
 const VER: u64 = 1;
 const OP_ADD: u8 = 1;
-const OP_DEL: u8 = 2;
+// 2 is a delete marker, written by versions before 0.1.10; `compact` removes them.
 const HEADER: usize = 17; // doc_id (16) + op (1)
 const MAX_RECORD_PLAINTEXT: u64 = 64 * 1024 * 1024;
 const MAX_INDEX: u64 = 190 * 1024 * 1024;
@@ -392,7 +392,7 @@ pub struct PendingAdd {
     id: Uuid,
     file: DriveFile,
     rec: Vec<u8>,
-    note: Option<String>,
+    pub note: Option<String>,
 }
 
 /// A file picked for upload: its name and bytes (size-checked before it is read).
@@ -806,18 +806,47 @@ impl Vault {
 
     // ------------------------------------------------------------ Drive plumbing
 
-    /// List the Drive folder: remembers the `.sve` files and the index file.
+    /// List the Drive folder: remembers the `.sve` files and the index file. The folders known
+    /// from last time are listed together, so this is one request unless there are new ones.
     fn list_drive(&mut self, tok: &str) -> Result<()> {
-        let list = self.s.drive.list(tok, &self.folder)?;
-        let subs = self.s.drive.subfolders(tok, &self.folder, IMAGES_FOLDER)?;
-        let (folders, mut images): (Vec<_>, Vec<_>) = self
-            .s
-            .drive
-            .list_all(tok, &subs)?
-            .into_iter()
-            .partition(DriveFile::is_folder);
-        let ids: Vec<String> = folders.iter().map(|f| f.id.clone()).collect();
-        images.extend(self.s.drive.list_all(tok, &ids)?);
+        let mut asked = vec![self.folder.clone()];
+        asked.extend(self.images_folder.clone());
+        asked.extend(self.image_folders.iter().map(|f| f.id.clone()));
+        let mut list = match self.s.drive.list_all(tok, &asked) {
+            // a known folder may be gone, which Drive answers with an error: start from the top
+            Err(_) if asked.len() > 1 => {
+                asked.truncate(1);
+                self.s.drive.list_all(tok, &asked)?
+            }
+            r => r?,
+        };
+        let (subs, folders) = loop {
+            let inside = |f: &DriveFile, ids: &[String]| {
+                f.is_folder() && f.parents.iter().any(|p| ids.contains(p))
+            };
+            let top = std::slice::from_ref(&self.folder);
+            let subs: Vec<String> = list
+                .iter()
+                .filter(|f| f.name == IMAGES_FOLDER && inside(f, top))
+                .map(|f| f.id.clone())
+                .collect();
+            let folders: Vec<DriveFile> =
+                list.iter().filter(|f| inside(f, &subs)).cloned().collect();
+            let new: Vec<String> = (subs.iter().chain(folders.iter().map(|f| &f.id)))
+                .filter(|id| !asked.contains(id))
+                .cloned()
+                .collect();
+            if new.is_empty() {
+                break (subs, folders);
+            }
+            list.extend(self.s.drive.list_all(tok, &new)?);
+            asked.extend(new);
+        };
+        // a folder known from last time may have been moved out of the vault
+        let ours = |p: &String| {
+            *p == self.folder || subs.contains(p) || folders.iter().any(|f| f.id == *p)
+        };
+        list.retain(|f| f.parents.is_empty() || f.parents.iter().any(ours));
         self.image_folders = folders
             .into_iter()
             .map(|f| ImageFolder {
@@ -830,8 +859,12 @@ impl Vault {
             let id = f.name.strip_suffix(DOC_SUFFIX).filter(|_| !f.is_folder())?;
             Some((id.to_string(), f.clone()))
         };
-        self.in_root = list.iter().filter_map(doc).map(|(id, _)| id).collect();
-        self.files = list.iter().chain(&images).filter_map(doc).collect();
+        self.files = list.iter().filter_map(doc).collect();
+        let in_root = self
+            .files
+            .iter()
+            .filter(|(_, f)| f.parents.contains(&self.folder));
+        self.in_root = in_root.map(|(id, _)| id.clone()).collect();
         self.images_folder = subs.into_iter().next();
         let mut idx: Vec<DriveFile> = list.into_iter().filter(|f| f.name == INDEX_NAME).collect();
         idx.sort_by_key(|f| std::cmp::Reverse(f.size));
@@ -886,14 +919,16 @@ impl Vault {
         )
     }
 
-    /// Append one record to the index in Drive.
+    /// Append records to the index in Drive; returns the new index.
     // shortcut: Drive has no compare-and-swap, so two devices appending at the same moment
     // can drop one record; upgrade to per-device index files if several devices upload at once.
-    fn append(&mut self, rec: &[u8]) -> Result<()> {
+    fn append(&mut self, recs: &[PendingAdd]) -> Result<Vec<u8>> {
         let tok = self.s.tok()?;
         self.list_drive(&tok)?; // pick up other devices' appends first
         let mut log = self.sync_index(&tok)?;
-        log.extend_from_slice(&frame(rec)?);
+        for p in recs {
+            log.extend_from_slice(&frame(&p.rec)?);
+        }
         let f = match &self.index_file {
             Some(f) => self.s.drive.update(&tok, &f.id, &log)?,
             None => {
@@ -905,7 +940,7 @@ impl Vault {
         };
         self.save_index_copy(&log, &f)?;
         self.index_file = Some(f);
-        Ok(())
+        Ok(log)
     }
 
     // ------------------------------------------------------------ loading
@@ -935,7 +970,7 @@ impl Vault {
         Ok(())
     }
 
-    fn load_index(&mut self, log: &[u8]) {
+    fn parse_index(&mut self, log: &[u8]) -> Vec<Record> {
         let mut records = Vec::new();
         let mut i = 0usize;
         while i + 4 <= log.len() {
@@ -959,7 +994,11 @@ impl Vault {
             self.warnings
                 .push("index: the file ends with a partial record".into());
         }
+        records
+    }
 
+    fn load_index(&mut self, log: &[u8]) {
+        let records = self.parse_index(log);
         // The latest record per document wins; a delete hides earlier adds.
         let (mut docs, mut wk, mut chunks) = (Vec::new(), HashMap::new(), Vec::new());
         let mut images = Vec::new();
@@ -1042,7 +1081,7 @@ impl Vault {
     /// Rewrite the index without dead records when deletes pile up. Best effort.
     /// During a sync: finish any clean-up an interrupted delete left behind.
     fn maybe_compact(&mut self, tok: &str) {
-        if let Err(e) = self.compact(tok) {
+        if let Err(e) = self.compact(tok, &[]) {
             self.warnings.push(format!(
                 "could not clean deleted documents from the index: {e}"
             ));
@@ -1051,12 +1090,12 @@ impl Vault {
 
     /// Rewrite the index with only the live documents' records, here and in Drive, then
     /// delete Drive's older revisions of it: deleted documents' text and embeddings must
-    /// not survive anywhere.
-    fn compact(&mut self, tok: &str) -> Result<()> {
+    /// not survive anywhere. `gone` are documents to drop now.
+    fn compact(&mut self, tok: &str, gone: &[Uuid]) -> Result<()> {
         let mut live: Vec<usize> = latest(&self.records)
             .into_iter()
             .map(|(_, k)| k)
-            .filter(|&k| self.records[k].op == OP_ADD)
+            .filter(|&k| self.records[k].op == OP_ADD && !gone.contains(&self.records[k].doc))
             .collect();
         let Some(idx) = self.index_file.clone() else {
             return Ok(());
@@ -1224,24 +1263,45 @@ impl Vault {
         })
     }
 
-    /// Append an uploaded document's record to the index, which lists it on every device.
     pub fn commit_add(&mut self, p: PendingAdd, progress: Progress) -> Result<AddResult> {
+        let mut added = self.commit_adds(vec![p], progress)?;
+        added.pop().ok_or_else(|| Error("nothing to add".into()))
+    }
+
+    /// Append uploaded documents' records to the index, which lists them on every device.
+    pub fn commit_adds(
+        &mut self,
+        pending: Vec<PendingAdd>,
+        progress: Progress,
+    ) -> Result<Vec<AddResult>> {
         progress("indexing", None);
-        if let Err(e) = self.append(&p.rec) {
-            self.discard_add(p); // no index record: do not leave an orphan
-            return Err(Error(format!("upload failed while saving the index: {e}")));
+        self.warnings.clear();
+        let log = match self.append(&pending) {
+            Ok(log) => log,
+            Err(e) => {
+                // no index records: do not leave orphans
+                pending.into_iter().for_each(|p| self.discard_add(p));
+                return Err(Error(format!("upload failed while saving the index: {e}")));
+            }
+        };
+        for p in &pending {
+            // Drive's listing can lag behind an upload
+            (self.files.entry(p.id.to_string())).or_insert_with(|| p.file.clone());
         }
-        self.refresh()?;
-        let info = self
-            .docs
-            .iter()
-            .find(|d| d.doc_id == p.id.to_string())
-            .cloned()
-            .ok_or_else(|| Error("uploaded document is missing from the list".into()))?;
-        Ok(AddResult {
-            doc: info,
-            note: p.note,
-        })
+        self.load_index(&log);
+        pending
+            .into_iter()
+            .map(|p| {
+                let id = p.id.to_string();
+                let doc = self.docs.iter().find(|d| d.doc_id == id).cloned();
+                Ok(AddResult {
+                    doc: doc.ok_or_else(|| {
+                        Error("uploaded document is missing from the list".into())
+                    })?,
+                    note: p.note,
+                })
+            })
+            .collect()
     }
 
     /// Delete an uploaded document that will not be committed (cancelled, or failed).
@@ -1295,26 +1355,48 @@ impl Vault {
             .ok_or_else(|| Error("this file type has no text view: use Save".into()))
     }
 
-    /// Hide the document (delete record), then remove its file from Drive.
-    pub fn delete(&mut self, doc_id: &str, progress: Progress) -> Result<()> {
-        let id = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
-        // 1. the encrypted file, permanently; if this fails nothing else changes
-        progress("removing", Some(0));
-        if let Some(f) = self.files.get(doc_id) {
-            self.s.drive.delete(&self.s.tok()?, &f.id)?;
+    /// Delete documents: their files, then their text and embeddings. `step` hears the stage
+    /// and how many files are removed so far.
+    pub fn delete(&mut self, doc_ids: &[String], step: &dyn Fn(&'static str, usize)) -> Result<()> {
+        let tok = self.s.tok()?;
+        let ids = doc_ids
+            .iter()
+            .map(|d| Uuid::parse_str(d).map_err(|_| Error("invalid id".into())))
+            .collect::<Result<Vec<Uuid>>>()?;
+        // 1. the encrypted files, permanently; a document whose file stays is left as it is
+        step("removing", 0);
+        let (with_file, mut gone): (Vec<Uuid>, Vec<Uuid>) = ids
+            .into_iter()
+            .partition(|id| self.files.contains_key(&id.to_string()));
+        let files: Vec<&str> = with_file
+            .iter()
+            .map(|id| self.files[&id.to_string()].id.as_str())
+            .collect();
+        let removed = self
+            .s
+            .drive
+            .delete_many(&tok, &files, &|n| step("removing", n));
+        let mut failed = None;
+        for (id, r) in with_file.into_iter().zip(removed) {
+            match r {
+                Ok(()) => gone.push(id),
+                Err(e) => failed = Some(e),
+            }
         }
-        // 2. a delete marker, so the document is gone on every device even if 3 fails
-        progress("marking", Some(25));
-        let rec = self.seal_record(id, OP_DEL, b"del")?;
-        self.append(&rec)?;
-        progress("erasing", Some(50));
-        // 3. its text and embeddings: rewrite the index without them (refresh starts it,
-        //    this call reports any failure)
-        self.refresh()?;
-        progress("indexing", Some(75));
-        self.compact(&self.s.tok()?)?;
-        progress("indexing", Some(100));
-        Ok(())
+        // 2. their text and embeddings: rewrite the index once without them, and delete its
+        //    older revisions
+        if !gone.is_empty() {
+            step("erasing", doc_ids.len());
+            self.warnings.clear();
+            self.list_drive(&tok)?; // pick up other devices' changes first
+            let log = self.sync_index(&tok)?;
+            self.records = self.parse_index(&log);
+            let erased = self.compact(&tok, &gone);
+            let log = self.sync_index(&tok)?; // the local copy just written
+            self.load_index(&log);
+            erased?;
+        }
+        failed.map_or(Ok(()), Err)
     }
 
     /// Make the passage vectors these chunks lack (documents added before version 0.1.10). They

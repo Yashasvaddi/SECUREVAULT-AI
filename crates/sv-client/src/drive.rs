@@ -3,6 +3,8 @@
 //! Drive only ever receives ciphertext.
 
 use std::io::Read;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::time::Duration;
 
 use serde::Deserialize;
@@ -46,6 +48,9 @@ fn num_str<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<u64, D
         _ => 0,
     })
 }
+
+/// Deletes sent to Drive at the same time.
+const PARALLEL: usize = 4;
 
 type Resp = ureq::http::Response<ureq::Body>;
 
@@ -96,6 +101,7 @@ impl Drive {
         }
         let agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .max_idle_connections_per_host(PARALLEL)
             .max_redirects(0) // resumable uploads answer 308 "Resume Incomplete"
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
@@ -261,7 +267,7 @@ impl Drive {
     ) -> Result<DriveFile> {
         let r = self
             .agent
-            .post(self.uploads("?uploadType=resumable&fields=id,name,size,version"))
+            .post(self.uploads("?uploadType=resumable&fields=id,name,size,version,parents"))
             .header("Authorization", format!("Bearer {tok}"))
             .header("X-Upload-Content-Type", "application/octet-stream")
             .header("X-Upload-Content-Length", data.len().to_string())
@@ -373,24 +379,62 @@ impl Drive {
             .map(|a| a.iter().filter_map(|r| r["id"].as_str()).collect())
             .unwrap_or_default();
         // oldest first; the last one is the current content and cannot be deleted
-        for r in &revs[..revs.len().saturating_sub(1)] {
-            let resp = self
-                .agent
-                .delete(self.files(&format!("/{}/revisions/{}", enc(id), enc(r))))
-                .header("Authorization", format!("Bearer {tok}"))
-                .call()?;
-            if resp.status().as_u16() != 404 {
-                check(resp)?;
+        let old = revs[..revs.len().saturating_sub(1)].iter();
+        let urls: Vec<String> = old
+            .map(|r| self.files(&format!("/{}/revisions/{}", enc(id), enc(r))))
+            .collect();
+        self.delete_urls(tok, &urls, &|_| {}).into_iter().collect()
+    }
+
+    /// Delete several files, a few at a time: one result per id. `done` hears how many are finished.
+    pub fn delete_many(&self, tok: &str, ids: &[&str], done: &dyn Fn(usize)) -> Vec<Result<()>> {
+        let urls: Vec<String> = ids
+            .iter()
+            .map(|id| self.files(&format!("/{}", enc(id))))
+            .collect();
+        self.delete_urls(tok, &urls, done)
+    }
+
+    fn delete_urls(&self, tok: &str, urls: &[String], done: &dyn Fn(usize)) -> Vec<Result<()>> {
+        let next = AtomicUsize::new(0);
+        let (tx, rx) = mpsc::channel();
+        let mut out: Vec<Result<()>> = urls.iter().map(|_| err("not deleted")).collect();
+        std::thread::scope(|s| {
+            for _ in 0..PARALLEL.min(urls.len()) {
+                let (tx, next) = (tx.clone(), &next);
+                s.spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(url) = urls.get(i) else { break };
+                        let _ = tx.send((i, self.delete_url(tok, url)));
+                    }
+                });
+            }
+            drop(tx);
+            for (n, (i, r)) in rx.iter().enumerate() {
+                out[i] = r;
+                done(n + 1);
+            }
+        });
+        // Drive may refuse requests that arrive together: try those once more, one by one.
+        for (r, url) in out.iter_mut().zip(urls) {
+            if r.is_err() {
+                *r = self.delete_url(tok, url);
             }
         }
-        Ok(())
+        out
     }
 
     /// Permanent: Drive's files.delete skips the bin.
     pub fn delete(&self, tok: &str, id: &str) -> Result<()> {
+        self.delete_url(tok, &self.files(&format!("/{}", enc(id))))
+    }
+
+    /// Already gone counts as deleted.
+    fn delete_url(&self, tok: &str, url: &str) -> Result<()> {
         let r = self
             .agent
-            .delete(self.files(&format!("/{}", enc(id))))
+            .delete(url)
             .header("Authorization", format!("Bearer {tok}"))
             .call()?;
         if r.status().as_u16() == 404 {

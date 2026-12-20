@@ -171,6 +171,7 @@ type Upload = (String, String, Vec<String>, usize, Vec<u8>);
 
 #[derive(Default)]
 struct GState {
+    calls: Vec<String>,
     files: BTreeMap<String, DFile>,
     /// upload id â†’ (owner, name, parents, total size, bytes so far)
     uploads: HashMap<String, Upload>,
@@ -199,6 +200,9 @@ fn fake_google() -> Google {
     let url = serve(move |r| {
         let mut g = st.lock().unwrap();
         let p = r.path().to_string();
+        if p != "/token" {
+            g.calls.push(r.method.clone());
+        }
         if p == "/token" {
             let f = form(std::str::from_utf8(&r.body).unwrap());
             assert_eq!(
@@ -717,7 +721,7 @@ fn google_create_store_view_unlock_elsewhere_delete() {
             .unwrap()
             .contains("SAFFRON")
     );
-    p.delete(&t.doc.doc_id, &|_, _| {}).unwrap();
+    p.delete(&[t.doc.doc_id], &|_, _| {}).unwrap();
     assert_eq!(p.docs().len(), 2);
     assert_eq!(p.index_records(), 2); // the deleted document's records are rewritten away
     assert_eq!(
@@ -782,11 +786,14 @@ fn index_appends_syncs_and_compacts() {
     assert_eq!(b.docs().len(), 11);
 
     // Every delete rewrites the index without the document: no markers, no old records.
-    for id in &ids[..8] {
-        a.delete(id, &|_, _| {}).unwrap();
-    }
+    let log = Mutex::new(Vec::new());
+    a.delete(&ids[..8], &|stage, n| log.lock().unwrap().push((stage, n)))
+        .unwrap();
+    let mut want: Vec<_> = (0..=8).map(|n| ("removing", n)).collect();
+    want.push(("erasing", 8));
+    assert_eq!(log.into_inner().unwrap(), want);
     assert_eq!(a.index_records(), 3, "only the 3 live documents remain");
-    a.delete(&ids[8], &|_, _| {}).unwrap();
+    a.delete(&ids[8..9], &|_, _| {}).unwrap();
     assert_eq!(a.index_records(), 2);
 
     b.refresh().unwrap();
@@ -913,7 +920,7 @@ fn offline_unlock_lists_and_answers() {
     for r in [
         o.read(&id, &quiet).map(drop),
         o.add_bytes("x.txt", b"x", &quiet).map(drop),
-        o.delete(&id, &|_, _| {}),
+        o.delete(std::slice::from_ref(&id), &|_, _| {}),
     ] {
         assert!(r.err().unwrap().0.contains("offline"));
     }
@@ -1042,6 +1049,25 @@ fn upload_runs_beside_reads_then_commits_or_discards() {
     let id = v.commit_add(p, &quiet).unwrap().doc.doc_id;
     assert_eq!(v.docs().len(), 2);
     assert_eq!(&*v.read(&id, &quiet).unwrap().2, b"third note");
+
+    // Several together: one index write for all of them, and deleting them takes one more.
+    let calls = || std::mem::take(&mut e.google.state.lock().unwrap().calls);
+    let some: Vec<_> = (0..4)
+        .map(|i| {
+            v.upload(&format!("{i}.txt"), b"note", None, &quiet)
+                .unwrap()
+        })
+        .collect();
+    calls();
+    let added = v.commit_adds(some, &quiet).unwrap();
+    assert_eq!(calls(), ["GET", "PATCH"], "one listing, one index write");
+    assert_eq!((added.len(), v.docs().len()), (4, 6));
+    let ids: Vec<String> = added.into_iter().map(|a| a.doc.doc_id).collect();
+    v.delete(&ids, &|_, _| {}).unwrap();
+    let done = calls();
+    let n = |m: &str| done.iter().filter(|c| *c == m).count();
+    assert_eq!((n("GET"), n("PATCH")), (2, 1), "{done:?}"); // a listing, the revisions; the index
+    assert_eq!(v.docs().len(), 2);
 }
 
 /// Images before the image vault is on: stored with a preview, listed on every device, found by
@@ -1134,7 +1160,7 @@ fn images_are_stored_previewed_and_found_by_name() {
     assert!(v.warnings.is_empty(), "{:?}", v.warnings);
     assert_eq!(&*v.read(&broken, &quiet).unwrap().2, b"not a jpeg");
 
-    v.delete(&beach, &quiet).unwrap();
+    v.delete(&[beach], &|_, _| {}).unwrap();
     assert_eq!(v.search_images("").unwrap().len(), 1);
 }
 
@@ -1195,7 +1221,7 @@ fn images_can_be_grouped_in_folders() {
     let d = w.docs().iter().find(|d| d.doc_id == a.doc_id).unwrap();
     assert_eq!(d.folder.as_deref(), Some(bills.id.as_str()));
     assert_eq!(&*w.read(&a.doc_id, &quiet).unwrap().2, b"one");
-    v.delete(&a.doc_id, &quiet).unwrap();
+    v.delete(&[a.doc_id], &|_, _| {}).unwrap();
     assert_eq!(v.docs().len(), 2);
 }
 

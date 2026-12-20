@@ -9,11 +9,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use base64ct::{Base64, Encoding};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sv_client::local_ai::{self, Step};
+use sv_client::vault::PendingAdd;
 use sv_client::{
     Answer, Device, DocInfo, Endpoints, GoogleConfig, ImageFolder, Profile, Session, SignIn, Vault,
 };
@@ -59,6 +61,12 @@ impl Drop for Task<'_> {
 }
 
 const CANCELLED: &str = "cancelled";
+
+/// Uploaded files are listed together, after this many or this long: each listing rewrites the
+/// whole index in Drive.
+// shortcut: files uploaded but not listed when the app is killed stay in Drive unlisted
+// (harmless, encrypted) and must be added again; clean such files up if it matters.
+const LIST_EVERY: (usize, Duration) = (5, Duration::from_secs(30));
 
 type Res<T> = Result<T, String>;
 
@@ -364,7 +372,7 @@ struct AddOutcome {
 
 /// Encrypt and upload the picked files, one by one. The upload itself runs under a read
 /// lock, so viewing, saving and asking keep working meanwhile; only the short index update
-/// takes the vault for itself. ✕ (`cancel`) stops before the next file, and deletes a file
+/// takes the vault for itself, once per few files. ✕ (`cancel`) stops before the next file, and deletes a file
 /// that is uploaded but not listed yet.
 #[tauri::command(async)]
 fn add_files(
@@ -396,7 +404,9 @@ fn add_files(
         return Ok(Vec::new());
     };
     let total = picked.len();
-    let mut out = Vec::new();
+    let mut out: Vec<AddOutcome> = Vec::new();
+    let mut waiting: Vec<(usize, PendingAdd)> = Vec::new(); // uploaded, not listed yet
+    let mut listed = Instant::now();
     for (i, fp) in picked.into_iter().enumerate() {
         if task.cancelled() {
             break;
@@ -426,37 +436,53 @@ fn add_files(
             Err((name, e)) => (name, Err(e)),
             Ok((name, data)) => {
                 let p = progress(&app, task.id, "upload", &name, i + 1, total);
-                let added = read_vault(&st, |v| v.upload(&name, &data, folder.as_deref(), &p))
-                    .and_then(|pending| {
-                        if task.cancelled() {
-                            read_vault(&st, |v| {
-                                v.discard_add(pending);
-                                Ok(())
-                            })?;
-                            return Err(CANCELLED.to_string());
-                        }
-                        // shortcut: if the vault is locked meanwhile, the uploaded file stays in
-                        // Drive unlisted (harmless, encrypted); clean such files up if it matters.
-                        with_vault(&st, |v| v.commit_add(pending, &p))
-                    });
+                let added = read_vault(&st, |v| {
+                    let pending = v.upload(&name, &data, folder.as_deref(), &p)?;
+                    if task.cancelled() {
+                        v.discard_add(pending);
+                        return Err(sv_client::Error(CANCELLED.to_string()));
+                    }
+                    Ok(pending)
+                });
                 drop(p);
                 (name, added)
             }
         };
-        out.push(match added {
-            Ok(r) => AddOutcome {
-                name,
-                ok: true,
-                message: r.note,
-            },
-            Err(e) => AddOutcome {
-                name,
-                ok: false,
-                message: Some(e),
-            },
-        });
+        let (ok, message) = match added {
+            Ok(p) => {
+                let note = p.note.clone();
+                waiting.push((i, p));
+                (true, note)
+            }
+            Err(e) => (false, Some(e)),
+        };
+        out.push(AddOutcome { name, ok, message });
+        if waiting.len() >= LIST_EVERY.0 || listed.elapsed() > LIST_EVERY.1 {
+            list_added(&app, &task, total, &mut waiting, &mut out);
+            listed = Instant::now();
+        }
     }
+    list_added(&app, &task, total, &mut waiting, &mut out);
     Ok(out)
+}
+
+/// List uploaded files in the vault; if that fails, their outcomes say so.
+fn list_added(
+    app: &AppHandle,
+    task: &Task,
+    total: usize,
+    waiting: &mut Vec<(usize, PendingAdd)>,
+    out: &mut [AddOutcome],
+) {
+    let (at, pending): (Vec<usize>, Vec<PendingAdd>) = waiting.drain(..).unzip();
+    let Some(&last) = at.last() else { return };
+    let name = out[last].name.clone();
+    let p = progress(app, task.id, "upload", &name, last + 1, total);
+    if let Err(e) = with_vault(task.st, |v| v.commit_adds(pending, &p)) {
+        for i in at {
+            (out[i].ok, out[i].message) = (false, Some(e.clone()));
+        }
+    }
 }
 
 /// Decrypt for viewing: PDFs as base64 (shown by the built-in PDF viewer), others as text.
@@ -523,15 +549,15 @@ fn cancel(st: State<AppState>, task: u64) -> Res<()> {
 }
 
 #[tauri::command(async)]
-fn delete(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<()> {
+fn delete(app: AppHandle, st: State<AppState>, doc_ids: Vec<String>, task: u64) -> Res<()> {
+    let total = doc_ids.len();
     with_vault(&st, |v| {
-        let name = v
-            .docs()
-            .iter()
-            .find(|d| d.doc_id == doc_id)
-            .map(|d| d.name.clone())
-            .unwrap_or_default();
-        v.delete(&doc_id, &progress(&app, task, "delete", &name, 1, 1))
+        v.delete(&doc_ids, &|stage, n| {
+            let _ = app.emit(
+                "progress",
+                json!({"task": task, "op": "delete", "index": n, "total": total, "stage": stage}),
+            );
+        })
     })
 }
 
