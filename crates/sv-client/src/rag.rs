@@ -15,8 +15,11 @@ pub const CHUNK_OVERLAP: usize = 50;
 pub const TOP_K: usize = 5;
 /// Length of the passages that `closest_passages` chooses from.
 const PASSAGE_WORDS: usize = 60;
+/// How much a passage gains from the score of its excerpt. A passage rarely repeats what its
+/// document is about; without this, passages of unrelated documents took the place of useful ones.
+const CHUNK_WEIGHT: f32 = 0.5;
 /// Phones read only 70 to 100 tokens a second, so they send only this many passages of those
-/// excerpts: in `bench/` eight answer 46 of 47 questions, as well as whole excerpts; six, 44.
+/// excerpts: in `bench/` eight answer 47 of 47 questions; six, 44.
 pub const PASSAGES: Option<usize> = if cfg!(target_os = "android") {
     Some(8)
 } else {
@@ -28,27 +31,41 @@ pub const DEFAULT_OLLAMA: &str = "http://127.0.0.1:11434";
 /// How long Ollama keeps the chat model loaded after a question (its default is 5 minutes,
 /// after which the next answer waits 10-30 s for a reload).
 pub const KEEP_ALIVE: &str = "30m";
-/// The phone's small model tends to stop at the first thing that fits, so it is told not to.
-pub(crate) const SYSTEM_PROMPT: &str = if cfg!(target_os = "android") {
-    "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'. If several things in the context answer the question, name every one of them."
-} else {
-    "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'."
-};
+pub(crate) const SYSTEM_PROMPT: &str = "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'.";
 
-/// Split text into overlapping word windows.
+/// Split text into overlapping word windows. Line breaks stay: without them a heading runs into
+/// the text around it, and the model takes a school for an employer.
 pub fn chunk(text: &str) -> Vec<String> {
-    let words: Vec<&str> = text.split_whitespace().collect();
+    let lines = text
+        .lines()
+        .map(|l| l.split_whitespace().collect::<Vec<_>>());
+    let lines: Vec<String> = lines
+        .filter(|l| !l.is_empty())
+        .map(|l| l.join(" "))
+        .collect();
+    let text = lines.join("\n");
+    let words = words(&text);
     let mut out = Vec::new();
     let mut start = 0;
     while start < words.len() {
         let end = (start + CHUNK_WORDS).min(words.len());
-        out.push(words[start..end].join(" "));
+        out.push(text[words[start].0..words[end - 1].1].to_string());
         if end == words.len() {
             break;
         }
         start += CHUNK_WORDS - CHUNK_OVERLAP;
     }
     out
+}
+
+/// Where each word of `text` starts and ends.
+fn words(text: &str) -> Vec<(usize, usize)> {
+    text.split_whitespace()
+        .map(|w| {
+            let at = w.as_ptr().addr() - text.as_ptr().addr();
+            (at, at + w.len())
+        })
+        .collect()
 }
 
 pub fn cosine(a: &[f32], b: &[f32]) -> f32 {
@@ -105,9 +122,12 @@ pub fn excerpts<D: PartialEq>(
             if d != doc {
                 break;
             }
-            let words: Vec<&str> = t.split(' ').collect();
-            let shared = words[..CHUNK_OVERLAP.min(words.len())].join(" ");
-            match text.ends_with(&shared) {
+            let shared = words(&t)
+                .iter()
+                .take(CHUNK_OVERLAP)
+                .next_back()
+                .map_or("", |w| &t[..w.1]);
+            match text.ends_with(shared) {
                 true => text.push_str(&t[shared.len()..]),
                 false => text = format!("{text}\n\n{t}"),
             }
@@ -119,77 +139,67 @@ pub fn excerpts<D: PartialEq>(
     out
 }
 
-/// Split text into passages of whole sentences, about `PASSAGE_WORDS` words each (a sentence
-/// that long, or a list without full stops, is cut there).
-fn passages(text: &str) -> Vec<String> {
+/// A chunk's passages: about `PASSAGE_WORDS` words each, ending with a sentence or before a new
+/// line that starts something (a heading, an entry, a bullet) where there is one. Their vectors
+/// are stored in the index: after changing this, rename `EmbChunk::parts` in `vault.rs`.
+pub fn chunk_passages(text: &str) -> Vec<String> {
+    passages(text).into_iter().map(|p| p.0).collect()
+}
+
+/// The passages, each with the number of words of `text` up to its end.
+fn passages(text: &str) -> Vec<(String, usize)> {
+    let words = words(text);
     let mut out = Vec::new();
-    let mut cur: Vec<&str> = Vec::new();
-    for w in text.split_whitespace() {
-        cur.push(w);
-        let end = w.ends_with(['.', '!', '?', ':']) && cur.len() >= PASSAGE_WORDS / 2;
-        if end || cur.len() >= PASSAGE_WORDS {
-            out.push(cur.join(" "));
-            cur.clear();
+    let mut start = 0;
+    for (i, w) in words.iter().enumerate() {
+        let len = i + 1 - start;
+        let sentence = text[..w.1].ends_with(['.', '!', '?', ':']);
+        let entry = words.get(i + 1).is_some_and(|n| {
+            text[w.1..n.0].contains('\n') && !text[n.0..].starts_with(char::is_lowercase)
+        });
+        let full = len >= PASSAGE_WORDS || len >= PASSAGE_WORDS / 2 && (sentence || entry);
+        if full || i + 1 == words.len() {
+            out.push((text[words[start].0..w.1].to_string(), i + 1));
+            start = i + 1;
         }
     }
-    if !cur.is_empty() {
-        out.push(cur.join(" "));
-    }
     out
 }
 
-/// A chunk's passages. The words it shares with the chunk before it are split on their own, so
-/// `closest_passages` can leave them out. Their vectors are stored in the index: after changing
-/// how text is split, `vault.rs` must stop using the stored ones.
-pub fn chunk_passages(text: &str) -> Vec<String> {
-    let (shared, rest) = split_shared(text);
-    let mut out = passages(&shared);
-    out.extend(passages(&rest));
-    out
-}
-
-fn split_shared(chunk: &str) -> (String, String) {
-    let words: Vec<&str> = chunk.split_whitespace().collect();
-    let (a, b) = words.split_at(CHUNK_OVERLAP.min(words.len()));
-    (a.join(" "), b.join(" "))
-}
-
-/// The `keep` passages of the chunks `hits` closest to the question `q`, in reading order;
-/// passages that follow each other are joined. `chunk` gives a chunk's document, its text and
-/// the vectors of its `chunk_passages`.
+/// The `keep` passages of the chunks `hits` (with their scores) closest to the question `q`, in
+/// reading order; passages that follow each other are joined. `chunk` gives a chunk's document,
+/// its text and the vectors of its `chunk_passages`.
 pub fn closest_passages<'a, D: PartialEq>(
     q: &[f32],
-    hits: &[usize],
+    hits: &[(usize, f32)],
     keep: usize,
     chunk: impl Fn(usize) -> (D, &'a str, &'a [Vec<f32>]),
 ) -> Vec<String> {
     let mut hits = hits.to_vec();
-    hits.sort_unstable();
+    hits.sort_unstable_by_key(|h| h.0);
     // each passage, its vector, and whether it carries on from the one before it
-    let mut all: Vec<(String, &[f32], bool)> = Vec::new();
-    for (n, &i) in hits.iter().enumerate() {
+    let mut all: Vec<(String, f32, bool)> = Vec::new();
+    for (n, &(i, score)) in hits.iter().enumerate() {
         let (doc, text, vecs) = chunk(i);
-        let follows = n > 0 && hits[n - 1] + 1 == i && chunk(i - 1).0 == doc;
-        let skip = match follows {
-            true => passages(&split_shared(text).0).len(),
-            false => 0,
-        };
+        let follows = n > 0 && hits[n - 1].0 + 1 == i && chunk(i - 1).0 == doc;
+        // what the chunk before it ends with too
+        let shared = |p: &&(String, usize)| follows && p.1 <= CHUNK_OVERLAP;
+        let skip = passages(text).iter().take_while(shared).count();
         let ps = chunk_passages(text).into_iter().zip(vecs);
         for (j, (p, v)) in ps.enumerate().skip(skip) {
-            all.push((p, v, j > skip || follows));
+            all.push((p, cosine(q, v) + CHUNK_WEIGHT * score, j > skip || follows));
         }
     }
-    let mut best: Vec<usize> = top_k(q, all.iter().map(|p| p.1), keep)
-        .into_iter()
-        .map(|h| h.0)
-        .collect();
+    let mut best: Vec<usize> = (0..all.len()).collect();
+    best.sort_by(|&a, &b| all[b].1.total_cmp(&all[a].1));
+    best.truncate(keep);
     best.sort_unstable();
     let mut out: Vec<String> = Vec::new();
     let mut last = None;
     for i in best {
         match out.last_mut() {
             Some(o) if all[i].2 && last == Some(i - 1) => {
-                o.push(' ');
+                o.push('\n');
                 o.push_str(&all[i].0);
             }
             _ => out.push(all[i].0.clone()),
@@ -384,16 +394,42 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks_are_kept_and_entries_not_split() {
+        // a resume: the heading and the job under it must not end up behind the school
+        let text = format!(
+            "EDUCATION\n  Some   College\n\n{}\nEXPERIENCE\nAcme - Intern | Jun 2026\n• Built things",
+            ["word"; 30].join(" ")
+        );
+        let c = chunk(&text);
+        assert!(c[0].starts_with("EDUCATION\nSome College\nword word"));
+        let p = chunk_passages(&c[0]);
+        assert_eq!(p[1], "EXPERIENCE\nAcme - Intern | Jun 2026\n• Built things");
+        // a wrapped line is not an entry
+        let wrapped = [["word"; 40].join(" "), ["more"; 10].join(" ")].join("\n");
+        assert_eq!(chunk_passages(&wrapped), [wrapped]);
+        // neighbouring chunks still share their words, line breaks included
+        let long: Vec<String> = (0..80)
+            .map(|i| format!("Line {i} has five words"))
+            .collect();
+        let c = chunk(&long.join("\n"));
+        assert_eq!(c.len(), 2);
+        assert_eq!(excerpts(&[0, 1], |i| (1, c[i].clone())), [long.join("\n")]);
+    }
+
+    #[test]
     fn only_the_closest_passages_are_kept_in_order() {
         let s = |w: &str| format!("{}.", vec![w; 40].join(" ")); // one 40-word sentence
-        assert_eq!(passages(&[s("a"), s("b")].join(" ")), [s("a"), s("b")]);
+        assert_eq!(
+            chunk_passages(&[s("a"), s("b")].join(" ")),
+            [s("a"), s("b")]
+        );
         // no full stops: cut by length
         assert_eq!(passages(&vec!["x"; 150].join(" ")).len(), 3);
 
         // two neighbouring chunks that share 50 words, and a chunk of another document
-        let shared = vec!["s"; CHUNK_OVERLAP].join(" ");
+        let shared = format!("{}.", vec!["s"; CHUNK_OVERLAP].join(" "));
         let chunks = [
-            [shared.clone(), s("a"), s("b"), shared.clone()].join(" "),
+            [s("a"), s("b"), shared.clone()].join(" "),
             [shared.clone(), s("c"), s("d")].join(" "),
             s("e"),
         ];
@@ -408,20 +444,20 @@ mod tests {
             })
             .collect();
         let pick = |hits: &[usize], keep| {
-            closest_passages(&[1.0, 0.0], hits, keep, |i| {
+            let hits: Vec<_> = hits
+                .iter()
+                .map(|&i| (i, if i == 2 { 0.1 } else { 0.5 }))
+                .collect();
+            closest_passages(&[1.0, 0.0], &hits, keep, |i| {
                 (i == 2, chunks[i].as_str(), vecs[i].as_slice())
             })
         };
         // the second chunk alone keeps the words it shares with the first
-        assert_eq!(pick(&[1], 2), [[shared.clone(), s("c")].join(" ")]);
+        assert_eq!(pick(&[1], 2), [[shared.clone(), s("c")].join("\n")]);
         // with the first, they are read once; another document is never joined on
-        let all = pick(&[2, 1, 0], 99);
-        assert_eq!(
-            all,
-            [format!("{} {} {}", chunks[0], s("c"), s("d")), s("e")]
-        );
-        let last = pick(&[2, 1, 0], 4).pop();
-        assert_eq!(last, Some(s("e")));
+        let first = [s("a"), s("b"), shared, s("c"), s("d")].join("\n");
+        assert_eq!(pick(&[2, 1, 0], 99), [first, s("e")]);
+        assert_eq!(pick(&[2, 1, 0], 3).pop(), Some(s("e")));
     }
 
     #[test]

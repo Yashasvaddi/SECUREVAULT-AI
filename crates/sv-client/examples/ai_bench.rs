@@ -1,6 +1,6 @@
 //! Speed and answer quality of the built-in AI on made-up documents with known answers.
 //!
-//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [pass=5] [only=short] [sys=other system prompt]
+//!   ai_bench <search model.gguf> <chat model.gguf> <bench folder> [old] [k=5] [cut=0] [pass=5] [only=short] [sys=other system prompt] [show]
 //!
 //! `old` sends the prompt the app sent before excerpts were joined. Set GGML_DISABLE_VULKAN=1 to
 //! measure the CPU on a PC. Prints one line per question, then the totals.
@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sv_client::{local_ai, rag};
+use sv_client::{extract, local_ai, rag};
 
 const SYSTEM: &str = "You are a helpful assistant. Answer ONLY using the provided context. If not found, say 'Not found in document'.";
 
@@ -41,7 +41,11 @@ fn main() {
     files.sort();
     for f in files {
         let name = f.file_name().unwrap().to_string_lossy().to_string();
-        for c in rag::chunk(&std::fs::read_to_string(&f).unwrap()) {
+        for c in rag::chunk(
+            &extract::text(&name, &std::fs::read(&f).unwrap())
+                .unwrap()
+                .unwrap(),
+        ) {
             chunks.push((name.clone(), c));
         }
     }
@@ -87,11 +91,14 @@ fn main() {
             rag::excerpts(&ids, |i| chunks[i].clone())
         };
         let ctx = match opt("pass") {
-            Some(n) => rag::closest_passages(&v[0], &ids, n.parse().unwrap(), |i| {
+            Some(n) => rag::closest_passages(&v[0], &hits, n.parse().unwrap(), |i| {
                 (&chunks[i].0, &chunks[i].1, &parts[i])
             }),
             None => ctx,
         };
+        if args.iter().any(|a| a == "show") {
+            eprintln!("\n### {q}\n{}", ctx.join("\n---\n"));
+        }
         let prompt = rag::build_prompt(&ctx.iter().map(String::as_str).collect::<Vec<_>>(), q);
         let (a, t) =
             local_ai::chat(&chat, opt("sys").unwrap_or(SYSTEM), &prompt, &mut |_| true).unwrap();

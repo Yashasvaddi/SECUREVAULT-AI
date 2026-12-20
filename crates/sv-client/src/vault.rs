@@ -183,7 +183,7 @@ struct EmbChunk {
     /// The vectors of `rag::chunk_passages(text)`, made once at upload so a phone does not make
     /// them for every question (`pack`). Absent in older records, and ignored by older versions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    passages: Vec<String>,
+    parts: Vec<String>,
 }
 
 /// A vector in 8 bits per number, base64: 1 KB in the index instead of about 8 as JSON numbers.
@@ -206,7 +206,7 @@ fn unpack(s: &str) -> Result<Vec<f32>> {
 
 /// A chunk's stored passage vectors; empty when there are none, or not one for each passage.
 fn stored_passages(c: &EmbChunk) -> OnceLock<Vec<Vec<f32>>> {
-    let vecs: Result<Vec<_>> = c.passages.iter().map(|p| unpack(p)).collect();
+    let vecs: Result<Vec<_>> = c.parts.iter().map(|p| unpack(p)).collect();
     match vecs {
         Ok(v) if !v.is_empty() && v.len() == rag::chunk_passages(&c.text).len() => v.into(),
         _ => OnceLock::new(),
@@ -1162,7 +1162,7 @@ impl Vault {
                                     .map(|((text, vec), p)| EmbChunk {
                                         text,
                                         vec,
-                                        passages: packed.by_ref().take(p.len()).collect(),
+                                        parts: packed.by_ref().take(p.len()).collect(),
                                     })
                                     .collect();
                             }
@@ -1352,7 +1352,7 @@ impl Vault {
         let contexts = match rag::PASSAGES {
             Some(n) => {
                 self.need_passages(&ranked)?;
-                rag::closest_passages(q, &ranked, n, |i| {
+                rag::closest_passages(q, &hits, n, |i| {
                     let c = &self.chunks[i];
                     (c.doc, &c.text, c.passages.get().map_or(&[], Vec::as_slice))
                 })
@@ -1640,13 +1640,13 @@ mod tests {
         let chunk = |n| EmbChunk {
             text: text.clone(),
             vec: v.to_vec(),
-            passages: vec![pack(&v); n],
+            parts: vec![pack(&v); n],
         };
         assert_eq!(stored_passages(&chunk(n)).get().map(Vec::len), Some(n));
         // an older record, or text split another way: made again when a question needs them
         assert!(stored_passages(&chunk(0)).get().is_none());
         assert!(stored_passages(&chunk(n + 1)).get().is_none());
         let old: EmbChunk = serde_json::from_str(r#"{"text":"a","vec":[1.0]}"#).unwrap();
-        assert!(old.passages.is_empty());
+        assert!(old.parts.is_empty());
     }
 }
