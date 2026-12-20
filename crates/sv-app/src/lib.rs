@@ -322,6 +322,39 @@ fn refresh(st: State<AppState>) -> Res<Vec<DocInfo>> {
     })
 }
 
+/// Android's `NamesPlugin.kt`.
+#[cfg(target_os = "android")]
+struct Names(tauri::plugin::PluginHandle<tauri::Wry>);
+
+#[cfg(target_os = "android")]
+fn names_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    tauri::plugin::Builder::new("names")
+        .setup(|app, api| {
+            let h = api.register_android_plugin("ai.securevault.salvage", "NamesPlugin")?;
+            app.manage(Names(h));
+            Ok(())
+        })
+        .build()
+}
+
+/// The name Android tells for a picked file. Desktop paths carry it themselves.
+#[cfg(target_os = "android")]
+fn picked_name(app: &AppHandle, uri: &str) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct R {
+        name: String,
+    }
+    let r = app
+        .state::<Names>()
+        .0
+        .run_mobile_plugin::<R>("fileName", json!({ "uri": uri }));
+    r.ok().map(|r| r.name)
+}
+#[cfg(not(target_os = "android"))]
+fn picked_name(_: &AppHandle, _: &str) -> Option<String> {
+    None
+}
+
 #[derive(Serialize)]
 struct AddOutcome {
     name: String,
@@ -369,6 +402,7 @@ fn add_files(
             break;
         }
         let link = fp.to_string();
+        let given = picked_name(&app, &link);
         let file = match fp.clone().into_path() {
             // Desktop: a real path (size-checked before it is read).
             Ok(path) => sv_client::vault::read_upload(&path).map_err(|e| {
@@ -379,10 +413,11 @@ fn add_files(
             Err(_) => match app.fs().read(fp) {
                 Ok(data) => {
                     let data = Zeroizing::new(data);
-                    Ok((sv_client::extract::upload_name(&link, &data), data))
+                    let name = sv_client::extract::upload_name(given.as_deref(), &link, &data);
+                    Ok((name, data))
                 }
                 Err(e) => Err((
-                    sv_client::extract::upload_name(&link, b""),
+                    sv_client::extract::upload_name(given.as_deref(), &link, b""),
                     format!("could not read the file: {e}"),
                 )),
             },
@@ -779,7 +814,10 @@ fn glass(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let result = tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let app = app.plugin(names_plugin());
+    let result = app
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init()) // Rust-side reads of picked files; no UI permissions
         .plugin(tauri_plugin_opener::init())

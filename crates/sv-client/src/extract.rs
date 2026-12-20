@@ -38,36 +38,42 @@ impl Kind {
     }
 }
 
-/// A file name for a picked file. `link` is a path or, on Android, a `content://` URI, which
-/// often carries the name (`…/document/primary%3ADownload%2Freport.pdf`) and sometimes does not
-/// (`…/document/msf%3A123`): then the type is told from the bytes and the name is generic.
-/// shortcut: Android's real display name needs a small Kotlin plugin; add it with mobile sign-in.
-pub fn upload_name(link: &str, data: &[u8]) -> String {
+/// A file name for a picked file. `given` is the name Android tells for it, if any. Without one,
+/// `link` often carries it: a path or, on Android, a `content://` URI
+/// (`…/document/primary%3ADownload%2Freport.pdf`). Else (`…/document/msf%3A123`) it is generic.
+/// A missing extension is told from the bytes.
+pub fn upload_name(given: Option<&str>, link: &str, data: &[u8]) -> String {
+    // only the last part, and nothing invisible: another app chose this name
+    let given = given.map(|n| {
+        let last = n.rsplit(['/', '\\']).next().unwrap_or_default();
+        last.replace(char::is_control, "").trim().to_string()
+    });
+    let given = given.filter(|n| !n.is_empty());
     let decoded = percent_decode(link);
-    let last = decoded
-        .rsplit(['/', '\\', ':'])
-        .next()
-        .unwrap_or_default()
-        .trim();
+    let last = given.as_deref().unwrap_or_else(|| {
+        decoded
+            .rsplit(['/', '\\', ':'])
+            .next()
+            .unwrap_or_default()
+            .trim()
+    });
     if Kind::of(last) != Kind::Other || has_extension(last) {
         return last.to_string();
     }
-    if data.starts_with(b"\xFF\xD8\xFF") {
-        return "Photo from phone.jpg".into();
-    }
-    if data.starts_with(b"\x89PNG") {
-        return "Image from phone.png".into();
-    }
-    let ext = if data.starts_with(b"%PDF-") {
-        "pdf"
+    let (generic, ext) = if data.starts_with(b"\xFF\xD8\xFF") {
+        ("Photo from phone", "jpg")
+    } else if data.starts_with(b"\x89PNG") {
+        ("Image from phone", "png")
+    } else if data.starts_with(b"%PDF-") {
+        ("Document from phone", "pdf")
     } else if data.starts_with(b"PK\x03\x04") && data.windows(5).any(|w| w == b"word/") {
-        "docx"
+        ("Document from phone", "docx")
     } else if std::str::from_utf8(data).is_ok() {
-        "txt"
+        ("Document from phone", "txt")
     } else {
-        "bin"
+        ("Document from phone", "bin")
     };
-    format!("Document from phone.{ext}")
+    format!("{}.{ext}", given.as_deref().unwrap_or(generic))
 }
 
 fn has_extension(name: &str) -> bool {
@@ -209,7 +215,12 @@ mod tests {
 
     #[test]
     fn upload_names() {
-        let n = |link: &str, data: &[u8]| upload_name(link, data);
+        let n = |link: &str, data: &[u8]| upload_name(None, link, data);
+        let given = |name, data| upload_name(Some(name), "content://x/document/msf%3A7", data);
+        assert_eq!(given("Marks 10:30.pdf", b""), "Marks 10:30.pdf");
+        assert_eq!(given("Trip plan", b"%PDF-1.7"), "Trip plan.pdf");
+        assert_eq!(given("../../a\n.pdf", b""), "a.pdf");
+        assert_eq!(given(" ", b"%PDF-1.7"), "Document from phone.pdf");
         assert_eq!(n(r"C:\Users\a\Notes.md", b"x"), "Notes.md");
         assert_eq!(
             n(

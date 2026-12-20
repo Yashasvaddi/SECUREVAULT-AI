@@ -55,7 +55,7 @@ jobs:
           SV_GOOGLE_CLIENT_SECRET: ${{ secrets.SV_GOOGLE_CLIENT_SECRET }}
         run: |
           tauri android init --ci
-          cp android/MainActivity.kt gen/android/app/src/main/java/ai/securevault/salvage/MainActivity.kt
+          cp android/*.kt gen/android/app/src/main/java/ai/securevault/salvage/
           # llama.cpp picks its CPU library from a folder, so Android must unpack them.
           sed -i 's/^android {$/android {\n    packaging.jniLibs.useLegacyPackaging = true/' gen/android/app/build.gradle.kts
           grep -q useLegacyPackaging gen/android/app/build.gradle.kts
