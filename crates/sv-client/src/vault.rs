@@ -428,6 +428,22 @@ pub struct PendingAdd {
     pub note: Option<String>,
 }
 
+/// Search data from `Vault::reindex`, to save with `Vault::commit_index`.
+pub struct PendingIndex {
+    doc_id: String,
+    rec: Vec<u8>,
+    note: Option<String>,
+}
+
+/// What a document gives the search index: text chunks, or an image's vector and preview.
+struct Analysis {
+    model: String,
+    chunks: Vec<EmbChunk>,
+    image: Option<Vec<f32>>,
+    thumb: Option<String>,
+    note: Option<String>,
+}
+
 /// A file picked for upload: its name and bytes (size-checked before it is read).
 pub fn read_upload(path: &Path) -> Result<(String, Zeroizing<Vec<u8>>)> {
     if std::fs::metadata(path)?.len() > STREAM_MAX_PLAINTEXT {
@@ -957,12 +973,12 @@ impl Vault {
     /// Append records to the index in Drive; returns the new index.
     // shortcut: Drive has no compare-and-swap, so two devices appending at the same moment
     // can drop one record; upgrade to per-device index files if several devices upload at once.
-    fn append(&mut self, recs: &[PendingAdd]) -> Result<Vec<u8>> {
+    fn append(&mut self, recs: &[&[u8]]) -> Result<Vec<u8>> {
         let tok = self.s.tok()?;
         self.list_drive(&tok)?; // pick up other devices' appends first
         let mut log = self.sync_index(&tok)?;
-        for p in recs {
-            log.extend_from_slice(&frame(&p.rec)?);
+        for r in recs {
+            log.extend_from_slice(&frame(r)?);
         }
         let f = match &self.index_file {
             Some(f) => self.s.drive.update(&tok, &f.id, &log)?,
@@ -1212,15 +1228,17 @@ impl Vault {
         folder: Option<&str>,
         progress: Progress,
     ) -> Result<PendingAdd> {
-        self.upload_with(name, data, folder, Vec::new(), progress)
+        self.upload_with(name, data, folder, Vec::new(), None, progress)
     }
 
     /// Upload `data` as the newest version of document `doc_id`, keeping up to
-    /// `MAX_VERSIONS` earlier ones; `commit_add` then lists it in place of `doc_id`.
+    /// `MAX_VERSIONS` earlier ones; `commit_add` then lists it in place of `doc_id`. Without
+    /// `embed` it keeps `doc_id`'s search data (`reindex` replaces it later).
     pub fn upload_version(
         &self,
         doc_id: &str,
         data: &[u8],
+        embed: bool,
         progress: Progress,
     ) -> Result<PendingAdd> {
         let d = self
@@ -1232,7 +1250,19 @@ impl Vault {
             .chain(d.versions.iter().map(|v| v.doc_id.clone()))
             .take(MAX_VERSIONS)
             .collect();
-        self.upload_with(&d.name, data, None, versions, progress)
+        let analysis = if embed {
+            None
+        } else {
+            Some(self.analysis_of(doc_id)?)
+        };
+        self.upload_with(
+            &d.name,
+            data,
+            d.folder.as_deref(),
+            versions,
+            analysis,
+            progress,
+        )
     }
 
     fn upload_with(
@@ -1241,6 +1271,7 @@ impl Vault {
         data: &[u8],
         folder: Option<&str>,
         versions: Vec<String>,
+        analysis: Option<Analysis>,
         progress: Progress,
     ) -> Result<PendingAdd> {
         if data.len() as u64 > STREAM_MAX_PLAINTEXT {
@@ -1248,6 +1279,62 @@ impl Vault {
         }
 
         // 1. extract, chunk and embed (images: preview and CLIP vector), all on this device
+        let a = match analysis {
+            Some(a) => a,
+            None => self.analyse(name, data, progress),
+        };
+        let note = a.note;
+
+        // 2. encrypt the document, and its metadata + chunks as one index record
+        progress("encrypting", None);
+        let id = new_uuid()?;
+        let doc = DocId(id);
+        let dk = DocKey::generate()?;
+        let doc_env = dk.seal_bytes(&Context::doc(&self.acc, &doc, VER)?, data)?;
+        let wk_doc = b64(self
+            .amk
+            .wrap_doc_key(&Context::wrap_doc(&self.acc, &doc, VER, BV)?, &dk)?
+            .as_bytes());
+        drop(dk);
+        let blob = Zeroizing::new(serde_json::to_vec(&AddBlob {
+            name: name.to_string(),
+            size: data.len() as u64,
+            mime: mime_of(&ext_of(name)).to_string(),
+            created: i64::try_from(now()).unwrap_or(0),
+            wk_doc,
+            model: a.model,
+            chunks: a.chunks,
+            image: a.image,
+            thumb: a.thumb,
+            versions,
+        })?);
+        let rec = self.seal_record(id, OP_ADD, &blob)?;
+
+        // 3. upload the document; its record goes into the index in `commit_add`
+        let tok = self.s.tok()?;
+        let folder = if Kind::of(name) == Kind::Image {
+            self.image_dest(&tok, folder)?
+        } else {
+            self.folder.clone()
+        };
+        let file = self.s.drive.create(
+            &tok,
+            &folder,
+            &format!("{id}{DOC_SUFFIX}"),
+            &doc_env,
+            &|p| progress("uploading", Some(p)),
+        )?;
+        Ok(PendingAdd {
+            id,
+            file,
+            rec,
+            note,
+        })
+    }
+
+    /// Extract, chunk and embed a document (images: preview and CLIP vector), all on this
+    /// device.
+    fn analyse(&self, name: &str, data: &[u8], progress: Progress) -> Analysis {
         let mut note = None;
         let mut emb = Vec::new();
         let (mut image, mut thumb) = (None, None);
@@ -1318,23 +1405,7 @@ impl Vault {
             }
         }
 
-        // 2. encrypt the document, and its metadata + chunks as one index record
-        progress("encrypting", None);
-        let id = new_uuid()?;
-        let doc = DocId(id);
-        let dk = DocKey::generate()?;
-        let doc_env = dk.seal_bytes(&Context::doc(&self.acc, &doc, VER)?, data)?;
-        let wk_doc = b64(self
-            .amk
-            .wrap_doc_key(&Context::wrap_doc(&self.acc, &doc, VER, BV)?, &dk)?
-            .as_bytes());
-        drop(dk);
-        let blob = Zeroizing::new(serde_json::to_vec(&AddBlob {
-            name: name.to_string(),
-            size: data.len() as u64,
-            mime: mime_of(&ext_of(name)).to_string(),
-            created: i64::try_from(now()).unwrap_or(0),
-            wk_doc,
+        Analysis {
             model: if image.is_some() {
                 local_ai::IMAGE_MODEL
             } else {
@@ -1344,30 +1415,59 @@ impl Vault {
             chunks: emb,
             image,
             thumb,
-            versions,
-        })?);
-        let rec = self.seal_record(id, OP_ADD, &blob)?;
-
-        // 3. upload the document; its record goes into the index in `commit_add`
-        let tok = self.s.tok()?;
-        let folder = if Kind::of(name) == Kind::Image {
-            self.image_dest(&tok, folder)?
-        } else {
-            self.folder.clone()
-        };
-        let file = self.s.drive.create(
-            &tok,
-            &folder,
-            &format!("{id}{DOC_SUFFIX}"),
-            &doc_env,
-            &|p| progress("uploading", Some(p)),
-        )?;
-        Ok(PendingAdd {
-            id,
-            file,
-            rec,
             note,
+        }
+    }
+
+    /// The search data of a listed document as it is, for a version that is not embedded
+    /// again yet.
+    fn analysis_of(&self, doc_id: &str) -> Result<Analysis> {
+        let b = self.open_add(self.latest_record(doc_id)?)?;
+        Ok(Analysis {
+            model: b.model,
+            chunks: b.chunks,
+            image: b.image,
+            thumb: b.thumb,
+            note: None,
         })
+    }
+
+    fn latest_record(&self, doc_id: &str) -> Result<&Record> {
+        let id = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
+        latest(&self.records)
+            .into_iter()
+            .find(|&(d, _)| d == id)
+            .map(|(_, k)| &self.records[k])
+            .filter(|r| r.op == OP_ADD)
+            .ok_or_else(|| Error("this file is no longer in your vault".into()))
+    }
+
+    /// Embed a listed document again from `data`, its current contents (a file saved in
+    /// another app keeps its old search data until it is closed there); `commit_index` then
+    /// saves the new search data in the index.
+    pub fn reindex(&self, doc_id: &str, data: &[u8], progress: Progress) -> Result<PendingIndex> {
+        let r = self.latest_record(doc_id)?;
+        let mut b = self.open_add(r)?;
+        let a = self.analyse(&b.name, data, progress);
+        (b.model, b.chunks, b.image, b.thumb) = (a.model, a.chunks, a.image, a.thumb);
+        let rec = self.seal_record(r.doc, OP_ADD, &Zeroizing::new(serde_json::to_vec(&b)?))?;
+        Ok(PendingIndex {
+            doc_id: doc_id.to_string(),
+            rec,
+            note: a.note,
+        })
+    }
+
+    /// Save search data from `reindex`. Returns a note if the document is not searchable.
+    pub fn commit_index(&mut self, p: PendingIndex, progress: Progress) -> Result<Option<String>> {
+        // a record for a version replaced meanwhile would list that version again
+        if !self.docs.iter().any(|d| d.doc_id == p.doc_id) {
+            return err("this file was changed meanwhile: its search data stays as it was");
+        }
+        progress("indexing", None);
+        let log = self.append(&[p.rec.as_slice()])?;
+        self.load_index(&log);
+        Ok(p.note)
     }
 
     pub fn commit_add(&mut self, p: PendingAdd, progress: Progress) -> Result<AddResult> {
@@ -1383,7 +1483,8 @@ impl Vault {
     ) -> Result<Vec<AddResult>> {
         progress("indexing", None);
         self.warnings.clear();
-        let log = match self.append(&pending) {
+        let recs: Vec<&[u8]> = pending.iter().map(|p| p.rec.as_slice()).collect();
+        let log = match self.append(&recs) {
             Ok(log) => log,
             Err(e) => {
                 // no index records: do not leave orphans

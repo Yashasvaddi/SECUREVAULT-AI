@@ -33,11 +33,12 @@ const win = window.__TAURI__.window.getCurrentWindow();
 $("w-min").onclick = () => win.minimize();
 $("w-max").onclick = () => win.toggleMaximize();
 $("w-close").onclick = () => win.close();
-// Closing the app (✕, Alt+F4, the taskbar) saves the open spreadsheet first.
+// Closing the app (✕, Alt+F4, the taskbar) saves the open spreadsheet first, and uploads
+// what was saved in other apps.
 win.onCloseRequested(async (e) => {
-  if (!sheet) return;
+  if (!sheet && !opened.length) return;
   e.preventDefault();
-  if (await closeSheet()) await win.destroy();
+  if (await closeSheet() && await leaveOpened("Close SecureVault AI")) await win.destroy();
 });
 
 // ---------------------------------------------------------------- helpers
@@ -305,6 +306,7 @@ async function showApp(s) {
   offline = s.offline;
   say(s.warnings.length ? "Warnings:\n" + s.warnings.join("\n") : "");
   renderFiles(await invoke("list"));
+  if (!phone) invoke("opened_recover").then(renderOpened).catch((e) => say(String(e)));
   if (!offline) recoverDrafts(); // in the background
   await loadModels();
   const p = await loadProfile();
@@ -347,7 +349,9 @@ document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b
 
 $("logout").onclick = async () => {
   if (!(await closeSheet())) return; // saved first
+  if (!(await leaveOpened("Lock the vault"))) return;
   await run($("logout"), "…", () => invoke("logout"));
+  renderOpened([]);
   $("chat").replaceChildren(agentMsg("Ready. Ask about any document you have uploaded."));
   imgHits = null; imgFolder = null; $("form-img-search").q.value = "";
   switchView("chat");
@@ -622,13 +626,65 @@ function saveDelete(d) {
     deleteDoc(d);
   });
   del.disabled = going;
-  return [button("Save", "", (b) => run(b, "…", async () => {
+  // computers: open it in Excel, Word… (phones: Save, then open it from the phone's files)
+  const open = phone ? [] : [button("Open", "", (b) => openExternal(d, b))];
+  return [...open, button("Save", "", (b) => run(b, "…", async () => {
     let saved;
     const t = startTask("read", d.name); // shown once the save dialog is answered
     try { saved = await invoke("save_as", { docId: d.doc_id, task: t.id }); } finally { endTask(t); }
     if (saved && !t.cancelled) say(`Saved ${d.name} (decrypted).`, true);
   })), del];
 }
+
+// Files open in other apps: each save there goes to the vault as a new version (Rust `watch`).
+async function openExternal(d, btn) {
+  const t = startTask("read", d.name, true);
+  const r = await run(btn, "Opening…", () => invoke("open_external", { docId: d.doc_id, task: t.id }), (e) => t.cancelled || say(e));
+  endTask(t);
+  if (r && !t.cancelled) say(`${r.name} is open on ${device}. Each time you save it there, it is saved to your vault.`, true);
+}
+let opened = []; // files open in other apps, as the last `opened` event listed them
+// Before closing the app or locking the vault: wait for saves being uploaded, then say what
+// stays open. True to go ahead.
+async function leaveOpened(what) {
+  if (!opened.length) return true;
+  say("Uploading what was saved in other apps…", true);
+  for (let i = 0; i < 120 && await invoke("opened_busy").catch(() => false); i++) await sleep(500);
+  say("");
+  const names = opened.map((f) => f.name);
+  const failed = opened.filter((f) => f.state === "error").map((f) => f.name);
+  const list = names.slice(0, 5).join(", ") + (names.length > 5 ? ` and ${names.length - 5} more` : "");
+  return confirm(`${names.length === 1 ? "A file is" : `${names.length} files are`} still open in other apps: ${list}.\n\n` +
+    (failed.length ? `Not saved to your vault yet: ${failed.join(", ")}. ` : "Everything saved so far is in your vault. ") +
+    `Their copies stay on ${device}: next time you unlock your vault here, saves made meanwhile are uploaded, ` +
+    `and each copy is deleted once its file is closed.\n\n${what} now?`);
+}
+function renderOpened(list) {
+  opened = list;
+  const box = $("opened");
+  box.hidden = !list.length;
+  box.replaceChildren(el("h3", "", `Open on ${device}`));
+  const time = (s) => new Date(s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  for (const f of list) {
+    const row = el("div", "opened-row");
+    const name = el("div", "name", f.name); name.title = f.name;
+    const state = f.state === "saving" ? "Saving to Drive…"
+      : f.state === "error" ? `Not saved yet: ${f.message}`
+      : f.saved_at ? `Saved to Drive at ${time(f.saved_at)}` : "Saves here go to your vault";
+    const info = el("div", "file-info"); info.append(name, el("div", `meta ${f.state}`, state));
+    const show = button("Show", "", () => invoke("opened_show", { id: f.id }).catch((e) => say(String(e))));
+    const done = button("Done", "", (b) => { b.disabled = true; invoke("opened_done", { id: f.id }).catch((e) => say(String(e))); });
+    done.title = "Finished: upload its last save, then delete its copy on " + device;
+    row.append(info, show, done);
+    box.append(row);
+  }
+}
+window.__TAURI__.event.listen("opened", ({ payload: p }) => {
+  renderOpened(p.list);
+  if (p.changed) invoke("list").then(renderFiles).catch(() => {});
+  if (p.indexed?.length) say(`Closed ${p.indexed.join(", ")}: saved to your vault, and the AI now searches its new contents.`, true);
+  if (p.notes?.length) say("Closed, but its search data was not updated:\n" + p.notes.join("\n"));
+});
 
 // ---------------------------------------------------------------- images
 // Optional: the opt-in card shows until the user turns image search on (that downloads LAION

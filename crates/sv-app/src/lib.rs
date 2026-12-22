@@ -9,13 +9,14 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use base64ct::{Base64, Encoding};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sv_client::local_ai::{self, Step};
 use sv_client::vault::PendingAdd;
+use sv_client::workspace::{Action, Workspace};
 use sv_client::{
     Answer, Device, DocInfo, Endpoints, GoogleConfig, ImageFolder, Profile, Session, SignIn, Vault,
 };
@@ -40,6 +41,8 @@ struct AppState {
     hidden: AtomicBool,
     /// The spreadsheet open in the editor. Its decrypted bytes stay here, never in the page.
     sheet: Mutex<Option<OpenSheet>>,
+    /// Files opened in other apps (desktop): their decrypted copies and what is uploaded.
+    ws: Mutex<Option<Workspace>>,
 }
 
 struct OpenSheet {
@@ -291,6 +294,8 @@ fn unlock(st: State<AppState>, password: String, remember: bool, create: bool) -
 #[tauri::command(async)]
 fn logout(st: State<AppState>) -> Res<()> {
     *st.sheet.lock().map_err(lock_err)? = None;
+    // copies still open stay on disk; this account's next unlock takes them up
+    *st.ws.lock().map_err(lock_err)? = None;
     *st.locked.lock().map_err(lock_err)? = None;
     if let Some(v) = st.vault.write().map_err(lock_err)?.take() {
         v.logout();
@@ -540,6 +545,208 @@ fn sheet_open(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) ->
     Ok(json!({"name": name, "book": book}))
 }
 
+/// Open a document in the app this computer uses for it (Excel, Word, a PDF reader…). Every
+/// save there is uploaded as a new version (`watch`); the copy is deleted once it is closed.
+#[tauri::command(async)]
+fn open_external(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<Value> {
+    if cfg!(mobile) {
+        return Err("files open in other apps on a computer only".into());
+    }
+    let task = Task { st: &st, id: task };
+    let (name, _, data) = read_vault(&st, |v| {
+        v.read(&doc_id, &progress(&app, task.id, "read", "", 1, 1))
+    })?;
+    if task.cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let path = {
+        let mut g = st.ws.lock().map_err(lock_err)?;
+        workspace(&app, &st, &mut g)?
+            .add(&doc_id, &name, &data)
+            .map_err(|e| e.to_string())?
+    };
+    open_path(&app, &path)?;
+    let list = opened_list(st.clone())?;
+    let _ = app.emit("opened", json!({"list": list, "changed": false}));
+    Ok(json!({"name": name}))
+}
+
+fn open_path(app: &AppHandle, path: &std::path::Path) -> Res<()> {
+    #[cfg(desktop)]
+    return app
+        .opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|e| format!("could not open it: {e}"));
+    #[cfg(mobile)]
+    {
+        let _ = (app, path);
+        Err("files open in other apps on a computer only".into())
+    }
+}
+
+/// The open vault's workspace, made (and its copies from earlier runs taken up) if needed.
+fn workspace<'a>(
+    app: &AppHandle,
+    st: &AppState,
+    g: &'a mut Option<Workspace>,
+) -> Res<&'a mut Workspace> {
+    let email = read_vault(st, |v| Ok(v.email().to_string()))?;
+    if g.as_ref().is_none_or(|w| w.account() != email) {
+        let root = app.path().app_local_data_dir().map_err(|e| e.to_string())?;
+        let mut w = Workspace::new(root.join("open"), &email);
+        w.adopt();
+        *g = Some(w);
+    }
+    g.as_mut()
+        .ok_or_else(|| "internal error: no workspace".to_string())
+}
+
+/// At unlock: take up files left open by an earlier run (a crash, or SecureVault closed
+/// first). Saves made since are uploaded, and each copy is deleted once it is closed.
+#[tauri::command(async)]
+fn opened_recover(app: AppHandle, st: State<AppState>) -> Res<Vec<sv_client::workspace::Info>> {
+    if cfg!(mobile) {
+        return Ok(Vec::new());
+    }
+    let mut g = st.ws.lock().map_err(lock_err)?;
+    Ok(workspace(&app, &st, &mut g)?.list())
+}
+
+/// Saves from other apps are being uploaded (closing the app waits for them).
+#[tauri::command(async)]
+fn opened_busy(st: State<AppState>) -> Res<bool> {
+    let g = st.ws.lock().map_err(lock_err)?;
+    Ok(g.as_ref().is_some_and(Workspace::busy))
+}
+
+/// The files open in other apps.
+#[tauri::command(async)]
+fn opened_list(st: State<AppState>) -> Res<Vec<sv_client::workspace::Info>> {
+    let g = st.ws.lock().map_err(lock_err)?;
+    Ok(g.as_ref().map(Workspace::list).unwrap_or_default())
+}
+
+/// Bring an open file up again in its app.
+#[tauri::command(async)]
+fn opened_show(app: AppHandle, st: State<AppState>, id: u64) -> Res<()> {
+    let path = st
+        .ws
+        .lock()
+        .map_err(lock_err)?
+        .as_ref()
+        .and_then(|w| w.path(id));
+    open_path(&app, &path.ok_or("that file is closed")?)
+}
+
+/// Finished with a file (for apps that do not say when they close it): its last saves are
+/// uploaded, then its copy is deleted.
+#[tauri::command(async)]
+fn opened_done(st: State<AppState>, id: u64) -> Res<()> {
+    if let Some(w) = st.ws.lock().map_err(lock_err)?.as_mut() {
+        w.done(id);
+    }
+    Ok(())
+}
+
+/// Once a second: upload what was saved in other apps, and delete the copies of closed files.
+/// Emits `opened` `{list, changed, notes, indexed}`: `changed`, the file list changed too;
+/// `indexed`, closed files embedded again; `notes`, closed files that could not be.
+#[cfg(desktop)]
+fn watch(app: AppHandle) {
+    let st = app.state::<AppState>();
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
+        let actions = match st.ws.lock() {
+            Ok(mut g) => g
+                .as_mut()
+                .map(|w| w.step(Instant::now()))
+                .unwrap_or_default(),
+            Err(_) => return,
+        };
+        if actions.is_empty() {
+            continue;
+        }
+        let (mut changed, mut notes, mut indexed) = (false, Vec::new(), Vec::new());
+        for a in actions {
+            let (id, doc_id, name, data, hash) = match a {
+                Action::Upload {
+                    id,
+                    doc_id,
+                    name,
+                    data,
+                    hash,
+                } => (id, doc_id, name, data, hash),
+                Action::Closed { data: None, .. } => continue,
+                Action::Closed {
+                    doc_id,
+                    name,
+                    data: Some(data),
+                    ..
+                } => {
+                    // saves while it was open kept the old search data: embed it once, now
+                    match reindex(&st, &doc_id, &data) {
+                        Ok(None) => {
+                            changed = true;
+                            indexed.push(name);
+                        }
+                        Ok(Some(n)) | Err(n) => notes.push(format!("{name}: {n}")),
+                    }
+                    continue;
+                }
+            };
+            let _ = app.emit(
+                "opened",
+                json!({"list": opened_list(st.clone()).unwrap_or_default(), "changed": false}),
+            );
+            let r = upload_opened(&app, &st, &doc_id, &name, &data);
+            let Ok(mut g) = st.ws.lock() else { return };
+            let Some(w) = g.as_mut() else { continue };
+            match r {
+                Ok(new_id) => {
+                    changed = true;
+                    let at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    w.uploaded(id, &new_id, hash, at);
+                }
+                Err(e) => w.failed(id, e, Instant::now()),
+            }
+        }
+        let list = opened_list(st.clone()).unwrap_or_default();
+        let _ = app.emit(
+            "opened",
+            json!({"list": list, "changed": changed, "notes": notes, "indexed": indexed}),
+        );
+    }
+}
+
+/// New search data for a file closed in another app, from its last saved contents.
+#[cfg(desktop)]
+fn reindex(st: &AppState, doc_id: &str, data: &[u8]) -> Res<Option<String>> {
+    let quiet = |_: &'static str, _: Option<u8>| ();
+    let p = read_vault(st, |v| v.reindex(doc_id, data, &quiet))?;
+    with_vault(st, |v| v.commit_index(p, &quiet))
+}
+
+/// A save from another app, as the newest version of the document; or, if the document was
+/// deleted meanwhile, as a new one, so the save is not lost. Returns the new doc id.
+#[cfg(desktop)]
+fn upload_opened(
+    app: &AppHandle,
+    st: &AppState,
+    doc_id: &str,
+    name: &str,
+    data: &[u8],
+) -> Res<String> {
+    let cur = read_vault(st, |v| Ok(v.current_of(doc_id).map(|d| d.doc_id.clone())))?;
+    if let Some(cur) = cur {
+        return save_version(app, st, 0, &cur, name, data, false).map(|(d, _)| d.doc_id);
+    }
+    let p = progress(app, 0, "upload", name, 1, 1);
+    let pending = read_vault(st, |v| v.upload(name, data, None, &p))?;
+    with_vault(st, |v| v.commit_add(pending, &p)).map(|a| a.doc.doc_id)
+}
+
 /// Upload `data` as the newest version of document `cur` and list it in its place, keeping
 /// the earlier versions (and removing those past `MAX_VERSIONS`). The new version is listed
 /// before anything is removed, so a failure at any step loses nothing. Returns the new
@@ -551,9 +758,10 @@ fn save_version(
     cur: &str,
     name: &str,
     data: &[u8],
+    embed: bool,
 ) -> Res<(DocInfo, Option<String>)> {
     let p = progress(app, task, "save", name, 1, 1);
-    let pending = read_vault(st, |v| v.upload_version(cur, data, &p))?;
+    let pending = read_vault(st, |v| v.upload_version(cur, data, embed, &p))?;
     let added = with_vault(st, |v| v.commit_add(pending, &p))?;
     p("tidying", None);
     let warning = with_vault(st, |v| v.prune_versions()).err();
@@ -576,7 +784,7 @@ fn sheet_save(
     let data = Zeroizing::new(
         sv_client::sheet::save(&open.name, &open.data, &edits).map_err(|e| e.to_string())?,
     );
-    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data)?;
+    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data, true)?;
     let old = std::mem::replace(&mut open.doc_id, doc.doc_id.clone());
     open.data = data;
     let _ = read_vault(&st, |v| v.remove_draft(&old)); // left behind, it is saved again: no harm
@@ -602,7 +810,7 @@ fn sheet_restore(app: AppHandle, st: State<AppState>, version: String, task: u64
         v.read(&version, &progress(&app, task, "save", &open.name, 1, 1))
     })?;
     let book = sv_client::sheet::open(&open.name, &data).map_err(|e| e.to_string())?;
-    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data)?;
+    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data, true)?;
     open.doc_id = doc.doc_id.clone();
     open.data = data;
     Ok(json!({"doc": doc, "book": book, "warning": warning}))
@@ -640,7 +848,7 @@ fn draft_save(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) ->
         v.read(&cur, &progress(&app, task, "save", &draft.name, 1, 1))
     })?;
     let data = sv_client::sheet::save(&name, &data, &draft.edits).map_err(|e| e.to_string())?;
-    save_version(&app, &st, task, &cur, &name, &data)?;
+    save_version(&app, &st, task, &cur, &name, &data, true)?;
     read_vault(&st, |v| v.remove_draft(&doc_id))
 }
 
@@ -994,7 +1202,11 @@ pub fn run() {
         .manage(AppState::default())
         .setup(|_app| {
             #[cfg(desktop)]
-            glass(_app.handle());
+            {
+                glass(_app.handle());
+                let h = _app.handle().clone();
+                std::thread::spawn(move || watch(h));
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1021,6 +1233,12 @@ pub fn run() {
             draft_save,
             draft_discard,
             save_as,
+            open_external,
+            opened_list,
+            opened_recover,
+            opened_busy,
+            opened_show,
+            opened_done,
             delete,
             ask,
             search_images,

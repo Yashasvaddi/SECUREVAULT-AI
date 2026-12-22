@@ -11,6 +11,7 @@ pub mod local_ai;
 pub mod rag;
 pub mod sheet;
 pub mod vault;
+pub mod workspace;
 
 pub use google::GoogleConfig;
 pub use vault::{

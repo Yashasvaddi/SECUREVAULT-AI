@@ -1125,6 +1125,44 @@ fn edited_spreadsheet_replaces_the_old_version() {
     );
 }
 
+/// Saves from another app keep the old search data; the file is embedded once, when it is
+/// closed there. A version replaced meanwhile is not embedded (that would list it again).
+#[test]
+fn files_saved_in_other_apps_are_embedded_once_closed() {
+    let e = env("reindex", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-gil")
+        .create(PASS, false)
+        .unwrap();
+    let first = v.add_bytes("n.txt", b"short note\n", &quiet).unwrap().doc;
+    assert_eq!(first.chunks, 1);
+    let long = "word ".repeat(1000);
+    let p = v
+        .upload_version(&first.doc_id, long.as_bytes(), false, &quiet)
+        .unwrap();
+    let saved = v.commit_add(p, &quiet).unwrap().doc;
+    assert_eq!(saved.chunks, 1, "old search data while open");
+    assert_eq!(&*v.read(&saved.doc_id, &quiet).unwrap().2, long.as_bytes());
+
+    let stale = v.reindex(&first.doc_id, long.as_bytes(), &quiet).unwrap();
+    assert!(v.commit_index(stale, &quiet).is_err(), "replaced version");
+    let p = v.reindex(&saved.doc_id, long.as_bytes(), &quiet).unwrap();
+    assert_eq!(v.commit_index(p, &quiet).unwrap(), None);
+    assert_eq!(v.docs().len(), 1);
+    let d = v.docs()[0].clone();
+    assert_eq!(
+        (d.doc_id.as_str(), d.versions.len()),
+        (saved.doc_id.as_str(), 1)
+    );
+    assert!(d.chunks > 1, "embedded again: {}", d.chunks);
+
+    // other devices see the same
+    let other = locked(&e.tmp.join("d2"), &e.ep, "g-gil")
+        .unlock(PASS, false)
+        .unwrap();
+    assert_eq!(other.docs().len(), 1);
+    assert_eq!(other.docs()[0].chunks, d.chunks);
+}
+
 /// Spreadsheet versions: each save keeps the one before, up to `MAX_VERSIONS`; only the newest
 /// is listed; deleting the file deletes them all.
 #[test]
@@ -1139,7 +1177,7 @@ fn saved_versions_are_kept_listed_once_and_deleted_together() {
     let mut cur = first.clone();
     for i in 1..=7 {
         let p = v
-            .upload_version(&cur, format!("v{i}\n").as_bytes(), &quiet)
+            .upload_version(&cur, format!("v{i}\n").as_bytes(), true, &quiet)
             .unwrap();
         cur = v.commit_add(p, &quiet).unwrap().doc.doc_id;
         v.prune_versions().unwrap();
@@ -1209,13 +1247,13 @@ fn drafts_survive_failed_saves_and_are_saved_later() {
     // The save fails (no connection): nothing changes, the draft stays.
     e.google.revoke("g-gus");
     assert!(
-        v.upload_version(&doc, b"name,secret\ndraft text 7731\n", &quiet)
+        v.upload_version(&doc, b"name,secret\ndraft text 7731\n", true, &quiet)
             .is_err()
     );
     e.google.state.lock().unwrap().revoked.clear();
     // Uploaded, then the app is killed before the file is listed.
     let p = v
-        .upload_version(&doc, b"name,secret\ndraft text 7731\n", &quiet)
+        .upload_version(&doc, b"name,secret\ndraft text 7731\n", true, &quiet)
         .unwrap();
     drop(p);
     drop(v);
@@ -1229,7 +1267,7 @@ fn drafts_survive_failed_saves_and_are_saved_later() {
     let cur = v.current_of(&drafts[0].doc_id).unwrap().doc_id.clone();
     let (name, _, data) = v.read(&cur, &quiet).unwrap();
     let data = sv_client::sheet::save(&name, &data, &drafts[0].edits).unwrap();
-    let p = v.upload_version(&cur, &data, &quiet).unwrap();
+    let p = v.upload_version(&cur, &data, true, &quiet).unwrap();
     let new = v.commit_add(p, &quiet).unwrap().doc.doc_id;
     v.remove_draft(&drafts[0].doc_id).unwrap();
     assert!(v.drafts().is_empty());
