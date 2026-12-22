@@ -20,7 +20,7 @@
 //! is overwritten. A delete marker is appended first, so an interrupted rewrite still hides
 //! the document and the next sync finishes the clean-up.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -46,6 +46,11 @@ use crate::{Error, Result, err, new_uuid};
 const BV: u64 = 1;
 const VER: u64 = 1;
 const OP_ADD: u8 = 1;
+/// A spreadsheet draft's record (`save_draft`). Sealed like an index record, but kept only on
+/// this device and never in the index.
+const OP_DRAFT: u8 = 3;
+/// Earlier versions kept of a document saved in the spreadsheet editor.
+pub const MAX_VERSIONS: usize = 5;
 // 2 is a delete marker, written by versions before 0.1.10; `compact` removes them.
 const HEADER: usize = 17; // doc_id (16) + op (1)
 const MAX_RECORD_PLAINTEXT: u64 = 64 * 1024 * 1024;
@@ -229,6 +234,29 @@ struct AddBlob {
     image: Option<Vec<f32>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     thumb: Option<String>,
+    /// Earlier versions of this document, newest first (saved in the spreadsheet editor).
+    /// They are not listed or searched, only kept to restore. Older app versions ignore this
+    /// and list them as files of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    versions: Vec<String>,
+}
+
+/// An earlier version of a document, kept to restore.
+#[derive(Debug, Clone, Serialize)]
+pub struct Version {
+    pub doc_id: String,
+    pub size: u64,
+    pub created: i64,
+}
+
+/// Spreadsheet edits not saved to Drive yet, kept encrypted on this device: after a crash,
+/// a lost connection or while offline. `doc_id` is the version they were made on.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Draft {
+    pub doc_id: String,
+    pub name: String,
+    pub edits: Vec<crate::sheet::Edit>,
+    pub saved: i64,
 }
 
 /// The user's profile. Sealed on this device; the server stores only ciphertext.
@@ -246,7 +274,7 @@ pub struct DocInfo {
     pub mime: String,
     pub created: i64,
     pub chunks: usize,
-    /// "text", "pdf", "docx", "image" or "other".
+    /// "text", "pdf", "docx", "xlsx", "image" or "other".
     pub kind: &'static str,
     /// Images: a small JPEG preview, base64.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -255,6 +283,9 @@ pub struct DocInfo {
     pub described: bool,
     /// Images: the id of the folder (`ImageFolder`) it is in, if any.
     pub folder: Option<String>,
+    /// Earlier versions, newest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub versions: Vec<Version>,
 }
 
 /// A folder the user made for images: a Drive folder inside Images. Which image is in which
@@ -376,6 +407,8 @@ pub struct Vault {
     image_folders: Vec<ImageFolder>,
     index_file: Option<DriveFile>,
     docs: Vec<DocInfo>,
+    /// Earlier versions of listed documents: readable, not listed.
+    old: HashMap<String, DocInfo>,
     wk_docs: HashMap<String, String>,
     chunks: Vec<Chunk>,
     /// Image vectors, for `search_images`.
@@ -431,6 +464,7 @@ fn mime_of(ext: &str) -> &'static str {
         "csv" => "text/csv",
         "pdf" => "application/pdf",
         "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
         "jpg" | "jpeg" => "image/jpeg",
         "png" => "image/png",
         "webp" => "image/webp",
@@ -625,6 +659,7 @@ impl Session {
             image_folders: Vec::new(),
             index_file: None,
             docs: Vec::new(),
+            old: HashMap::new(),
             wk_docs: HashMap::new(),
             chunks: Vec::new(),
             images: Vec::new(),
@@ -952,6 +987,7 @@ impl Vault {
         (self.files, self.index_file, self.records) = (HashMap::new(), None, Vec::new());
         (self.docs, self.wk_docs, self.chunks) = (Vec::new(), HashMap::new(), Vec::new());
         self.images.clear();
+        self.old.clear();
         if self.s.offline {
             // The local copy of the index is all there is; trust its document list.
             let log = std::fs::read(self.index_paths().0).unwrap_or_default();
@@ -1000,10 +1036,9 @@ impl Vault {
     fn load_index(&mut self, log: &[u8]) {
         let records = self.parse_index(log);
         // The latest record per document wins; a delete hides earlier adds.
-        let (mut docs, mut wk, mut chunks) = (Vec::new(), HashMap::new(), Vec::new());
-        let mut images = Vec::new();
         let mut latest = latest(&records);
         latest.sort_unstable_by_key(|&(_, k)| k);
+        let mut blobs = Vec::new();
         for (doc, k) in latest {
             let r = &records[k];
             if r.op != OP_ADD {
@@ -1016,37 +1051,76 @@ impl Vault {
                 continue;
             }
             match self.open_add(r) {
-                Ok(b) => {
-                    docs.push(DocInfo {
-                        folder: self.folder_of(&id),
-                        doc_id: id.clone(),
-                        kind: Kind::of(&b.name).as_str(),
-                        name: b.name,
-                        size: b.size,
-                        mime: b.mime,
-                        created: b.created,
-                        chunks: b.chunks.len(),
-                        thumb: b.thumb,
-                        described: b.image.is_some(),
-                    });
-                    wk.insert(id, b.wk_doc);
-                    images.extend(b.image.map(|v| (doc, v)));
-                    chunks.extend(b.chunks.into_iter().map(|c| Chunk {
-                        doc,
-                        passages: stored_passages(&c),
-                        text: c.text,
-                        vec: c.vec,
-                    }));
-                }
+                Ok(b) => blobs.push((doc, k, b)),
                 Err(e) => self.warnings.push(format!("index record for {doc}: {e}")),
             }
         }
+        // An earlier version is hidden by a later record naming it (never by an earlier one,
+        // so damaged records cannot hide each other).
+        let at: HashMap<String, usize> =
+            blobs.iter().map(|(d, k, _)| (d.to_string(), *k)).collect();
+        let hidden: HashSet<String> = blobs
+            .iter()
+            .flat_map(|(_, k, b)| {
+                b.versions
+                    .iter()
+                    .filter(|v| at.get(*v).is_some_and(|o| o < k))
+            })
+            .cloned()
+            .collect();
+        let (mut docs, mut wk, mut chunks) = (Vec::new(), HashMap::new(), Vec::new());
+        let (mut images, mut old, mut versions) = (Vec::new(), HashMap::new(), Vec::new());
+        for (doc, _, b) in blobs {
+            let id = doc.to_string();
+            let info = DocInfo {
+                folder: self.folder_of(&id),
+                doc_id: id.clone(),
+                kind: Kind::of(&b.name).as_str(),
+                name: b.name,
+                size: b.size,
+                mime: b.mime,
+                created: b.created,
+                chunks: b.chunks.len(),
+                thumb: b.thumb,
+                described: b.image.is_some(),
+                versions: Vec::new(),
+            };
+            wk.insert(id.clone(), b.wk_doc);
+            if hidden.contains(&id) {
+                old.insert(id, info);
+                continue;
+            }
+            images.extend(b.image.map(|v| (doc, v)));
+            chunks.extend(b.chunks.into_iter().map(|c| Chunk {
+                doc,
+                passages: stored_passages(&c),
+                text: c.text,
+                vec: c.vec,
+            }));
+            docs.push(info);
+            versions.push(b.versions);
+        }
+        for (d, ids) in docs.iter_mut().zip(versions) {
+            d.versions = ids
+                .iter()
+                .filter_map(|v| old.get(v))
+                .map(|o: &DocInfo| Version {
+                    doc_id: o.doc_id.clone(),
+                    size: o.size,
+                    created: o.created,
+                })
+                .collect();
+        }
         docs.sort_by_key(|d| std::cmp::Reverse(d.created));
         (self.docs, self.wk_docs, self.chunks, self.records) = (docs, wk, chunks, records);
-        self.images = images;
+        (self.images, self.old) = (images, old);
     }
 
     fn open_add(&self, r: &Record) -> Result<AddBlob> {
+        Ok(serde_json::from_slice(&self.open_record(r)?)?)
+    }
+
+    fn open_record(&self, r: &Record) -> Result<Zeroizing<Vec<u8>>> {
         let doc = DocId(r.doc);
         let ver = u64::from(r.op);
         let wk = WrappedKey::from_bytes(&r.raw[HEADER..HEADER + WRAPPED_KEY_LEN])?;
@@ -1059,7 +1133,7 @@ impl Vault {
             env,
             MAX_RECORD_PLAINTEXT,
         )?;
-        Ok(serde_json::from_slice(&pt)?)
+        Ok(pt)
     }
 
     fn seal_record(&self, doc: Uuid, op: u8, plaintext: &[u8]) -> Result<Vec<u8>> {
@@ -1138,6 +1212,37 @@ impl Vault {
         folder: Option<&str>,
         progress: Progress,
     ) -> Result<PendingAdd> {
+        self.upload_with(name, data, folder, Vec::new(), progress)
+    }
+
+    /// Upload `data` as the newest version of document `doc_id`, keeping up to
+    /// `MAX_VERSIONS` earlier ones; `commit_add` then lists it in place of `doc_id`.
+    pub fn upload_version(
+        &self,
+        doc_id: &str,
+        data: &[u8],
+        progress: Progress,
+    ) -> Result<PendingAdd> {
+        let d = self
+            .docs
+            .iter()
+            .find(|d| d.doc_id == doc_id)
+            .ok_or_else(|| Error("this file is no longer in your vault".into()))?;
+        let versions = std::iter::once(doc_id.to_string())
+            .chain(d.versions.iter().map(|v| v.doc_id.clone()))
+            .take(MAX_VERSIONS)
+            .collect();
+        self.upload_with(&d.name, data, None, versions, progress)
+    }
+
+    fn upload_with(
+        &self,
+        name: &str,
+        data: &[u8],
+        folder: Option<&str>,
+        versions: Vec<String>,
+        progress: Progress,
+    ) -> Result<PendingAdd> {
         if data.len() as u64 > STREAM_MAX_PLAINTEXT {
             return err("file is larger than 100 MiB");
         }
@@ -1173,7 +1278,8 @@ impl Vault {
             match extract::text(name, data) {
                 Ok(None) => {
                     note = Some(
-                        "stored; only TXT, MD, CSV, PDF and DOCX files are searchable".to_string(),
+                        "stored; only TXT, MD, CSV, PDF, DOCX and XLSX files are searchable"
+                            .to_string(),
                     )
                 }
                 Err(e) => note = Some(format!("stored but not searchable: {e}")),
@@ -1238,6 +1344,7 @@ impl Vault {
             chunks: emb,
             image,
             thumb,
+            versions,
         })?);
         let rec = self.seal_record(id, OP_ADD, &blob)?;
 
@@ -1321,6 +1428,7 @@ impl Vault {
             .docs
             .iter()
             .find(|d| d.doc_id == doc_id)
+            .or_else(|| self.old.get(doc_id))
             .ok_or_else(|| Error("no such document".into()))?;
         if self.s.offline {
             return err(OFFLINE);
@@ -1359,7 +1467,15 @@ impl Vault {
     /// and how many files are removed so far.
     pub fn delete(&mut self, doc_ids: &[String], step: &dyn Fn(&'static str, usize)) -> Result<()> {
         let tok = self.s.tok()?;
-        let ids = doc_ids
+        // with their earlier versions and any draft
+        let mut all = doc_ids.to_vec();
+        for d in self.docs.iter().filter(|d| doc_ids.contains(&d.doc_id)) {
+            all.extend(d.versions.iter().map(|v| v.doc_id.clone()));
+        }
+        for id in doc_ids {
+            let _ = self.remove_draft(id);
+        }
+        let ids = all
             .iter()
             .map(|d| Uuid::parse_str(d).map_err(|_| Error("invalid id".into())))
             .collect::<Result<Vec<Uuid>>>()?;
@@ -1397,6 +1513,84 @@ impl Vault {
             erased?;
         }
         failed.map_or(Ok(()), Err)
+    }
+
+    /// Delete earlier versions that no listed document keeps any more. Best effort.
+    pub fn prune_versions(&mut self) -> Result<()> {
+        let kept: HashSet<&str> = (self.docs.iter())
+            .flat_map(|d| d.versions.iter().map(|v| v.doc_id.as_str()))
+            .collect();
+        let stale: Vec<String> = (self.old.keys())
+            .filter(|k| !kept.contains(k.as_str()))
+            .cloned()
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        self.delete(&stale, &|_, _| ())
+    }
+
+    /// The listed document that `doc_id` is, or is an earlier version of.
+    pub fn current_of(&self, doc_id: &str) -> Option<&DocInfo> {
+        (self.docs.iter())
+            .find(|d| d.doc_id == doc_id || d.versions.iter().any(|v| v.doc_id == doc_id))
+    }
+
+    fn draft_path(&self, doc_id: &str) -> Result<PathBuf> {
+        let id = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
+        Ok(self.dir.join("drafts").join(format!("{id}.draft")))
+    }
+
+    /// Keep unsaved spreadsheet edits on this device, encrypted with the vault's key, until
+    /// they are saved to Drive. No edits removes the draft.
+    pub fn save_draft(&self, doc_id: &str, name: &str, edits: &[crate::sheet::Edit]) -> Result<()> {
+        if edits.is_empty() {
+            return self.remove_draft(doc_id);
+        }
+        let path = self.draft_path(doc_id)?;
+        let draft = Draft {
+            doc_id: doc_id.to_string(),
+            name: name.to_string(),
+            edits: edits.to_vec(),
+            saved: i64::try_from(now()).unwrap_or(0),
+        };
+        let plain = Zeroizing::new(serde_json::to_vec(&draft)?);
+        let doc = Uuid::parse_str(doc_id).map_err(|_| Error("invalid id".into()))?;
+        write_atomic(&path, &self.seal_record(doc, OP_DRAFT, &plain)?)
+    }
+
+    pub fn remove_draft(&self, doc_id: &str) -> Result<()> {
+        match std::fs::remove_file(self.draft_path(doc_id)?) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// Drafts on this device. One that cannot be read is left where it is.
+    pub fn drafts(&self) -> Vec<Draft> {
+        let Ok(dir) = std::fs::read_dir(self.dir.join("drafts")) else {
+            return Vec::new();
+        };
+        let mut out: Vec<Draft> = dir
+            .flatten()
+            .filter(|f| f.path().extension().is_some_and(|e| e == "draft"))
+            .filter_map(|f| {
+                let raw = std::fs::read(f.path()).ok()?;
+                if raw.len() < HEADER + WRAPPED_KEY_LEN || raw[16] != OP_DRAFT {
+                    return None;
+                }
+                let doc = Uuid::from_slice(&raw[..16]).ok()?;
+                let r = Record {
+                    doc,
+                    op: OP_DRAFT,
+                    raw,
+                };
+                let d: Draft = serde_json::from_slice(&self.open_record(&r).ok()?).ok()?;
+                (d.doc_id == doc.to_string()).then_some(d)
+            })
+            .collect();
+        out.sort_by_key(|d| d.saved);
+        out
     }
 
     /// Make the passage vectors these chunks lack (documents added before version 0.1.10). They

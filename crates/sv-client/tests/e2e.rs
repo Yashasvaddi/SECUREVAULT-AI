@@ -1070,6 +1070,195 @@ fn upload_runs_beside_reads_then_commits_or_discards() {
     assert_eq!(v.docs().len(), 2);
 }
 
+/// Saving an edited spreadsheet, as the app's editor does: the new version is uploaded and
+/// listed before the old one is removed, and another device sees only the new one.
+#[test]
+fn edited_spreadsheet_replaces_the_old_version() {
+    let e = env("sheet", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-eve")
+        .create(PASS, false)
+        .unwrap();
+    let old = v
+        .add_bytes("budget.csv", b"item,amount\nrent,100\n", &quiet)
+        .unwrap()
+        .doc
+        .doc_id;
+    let drive_files = || e.google.state.lock().unwrap().files.len();
+    let before = drive_files();
+
+    let (name, _, data) = v.read(&old, &quiet).unwrap();
+    let edits = [sv_client::sheet::Edit {
+        sheet: 0,
+        row: 2,
+        col: 2,
+        input: "250".into(),
+    }];
+    let new_data = sv_client::sheet::save(&name, &data, &edits).unwrap();
+    let p = v.upload(&name, &new_data, None, &quiet).unwrap();
+    let new = v.commit_add(p, &quiet).unwrap().doc.doc_id;
+    assert_eq!(
+        v.docs().len(),
+        2,
+        "both versions listed until the old one goes"
+    );
+    v.delete(std::slice::from_ref(&old), &|_, _| {}).unwrap();
+
+    assert_eq!(drive_files(), before);
+    let names: Vec<_> = v
+        .docs()
+        .iter()
+        .map(|d| (d.doc_id.clone(), d.name.clone()))
+        .collect();
+    assert_eq!(names, [(new.clone(), "budget.csv".to_string())]);
+    assert_eq!(
+        &*v.read(&new, &quiet).unwrap().2,
+        b"item,amount\nrent,250\n"
+    );
+
+    let other = locked(&e.tmp.join("d2"), &e.ep, "g-eve")
+        .unlock(PASS, false)
+        .unwrap();
+    assert_eq!(other.docs().len(), 1);
+    assert_eq!(
+        &*other.read(&new, &quiet).unwrap().2,
+        b"item,amount\nrent,250\n"
+    );
+}
+
+/// Spreadsheet versions: each save keeps the one before, up to `MAX_VERSIONS`; only the newest
+/// is listed; deleting the file deletes them all.
+#[test]
+fn saved_versions_are_kept_listed_once_and_deleted_together() {
+    let e = env("versions", None);
+    let mut v = locked(&e.tmp.join("d"), &e.ep, "g-fay")
+        .create(PASS, false)
+        .unwrap();
+    let first = v.add_bytes("t.csv", b"v0\n", &quiet).unwrap().doc.doc_id;
+    let drive_files = || e.google.state.lock().unwrap().files.len();
+    let before = drive_files();
+    let mut cur = first.clone();
+    for i in 1..=7 {
+        let p = v
+            .upload_version(&cur, format!("v{i}\n").as_bytes(), &quiet)
+            .unwrap();
+        cur = v.commit_add(p, &quiet).unwrap().doc.doc_id;
+        v.prune_versions().unwrap();
+    }
+    assert_eq!(v.docs().len(), 1);
+    let d = v.docs()[0].clone();
+    assert_eq!(
+        (d.doc_id.as_str(), d.name.as_str()),
+        (cur.as_str(), "t.csv")
+    );
+    assert_eq!(d.versions.len(), sv_client::vault::MAX_VERSIONS);
+    assert_eq!(&*v.read(&cur, &quiet).unwrap().2, b"v7\n");
+    assert_eq!(&*v.read(&d.versions[0].doc_id, &quiet).unwrap().2, b"v6\n");
+    assert_eq!(&*v.read(&d.versions[4].doc_id, &quiet).unwrap().2, b"v2\n");
+    assert!(
+        v.read(&first, &quiet).is_err(),
+        "past the five kept: deleted"
+    );
+    assert_eq!(drive_files(), before + 5);
+    let old = &d.versions[2].doc_id;
+    assert_eq!(
+        v.current_of(old).map(|c| c.doc_id.as_str()),
+        Some(cur.as_str())
+    );
+
+    let other = locked(&e.tmp.join("d2"), &e.ep, "g-fay")
+        .unlock(PASS, false)
+        .unwrap();
+    assert_eq!(other.docs().len(), 1);
+    assert_eq!(other.docs()[0].versions.len(), 5);
+
+    v.delete(std::slice::from_ref(&cur), &|_, _| {}).unwrap();
+    assert!(v.docs().is_empty());
+    assert_eq!(drive_files(), before - 1);
+}
+
+/// Unsaved spreadsheet edits are kept encrypted on the device, survive a failed save and an
+/// upload that was never listed (the app killed mid-save), and are saved by the next unlock.
+#[test]
+fn drafts_survive_failed_saves_and_are_saved_later() {
+    let e = env("drafts", None);
+    let dir = e.tmp.join("d");
+    let mut v = locked(&dir, &e.ep, "g-gus").create(PASS, false).unwrap();
+    let doc = v
+        .add_bytes("t.csv", b"name,secret\n", &quiet)
+        .unwrap()
+        .doc
+        .doc_id;
+    let edits = vec![sv_client::sheet::Edit {
+        sheet: 0,
+        row: 2,
+        col: 1,
+        input: "draft text 7731".into(),
+    }];
+    v.save_draft(&doc, "t.csv", &edits).unwrap();
+    let on_disk: Vec<_> = walk(&dir)
+        .into_iter()
+        .filter(|p| p.extension().is_some_and(|x| x == "draft"))
+        .collect();
+    assert_eq!(on_disk.len(), 1);
+    let raw = std::fs::read(&on_disk[0]).unwrap();
+    assert!(
+        !String::from_utf8_lossy(&raw).contains("draft text"),
+        "encrypted"
+    );
+
+    // The save fails (no connection): nothing changes, the draft stays.
+    e.google.revoke("g-gus");
+    assert!(
+        v.upload_version(&doc, b"name,secret\ndraft text 7731\n", &quiet)
+            .is_err()
+    );
+    e.google.state.lock().unwrap().revoked.clear();
+    // Uploaded, then the app is killed before the file is listed.
+    let p = v
+        .upload_version(&doc, b"name,secret\ndraft text 7731\n", &quiet)
+        .unwrap();
+    drop(p);
+    drop(v);
+
+    // The next unlock finds the draft and saves it onto the newest version, as the app does.
+    let mut v = locked(&dir, &e.ep, "g-gus").unlock(PASS, false).unwrap();
+    assert_eq!(v.docs().len(), 1);
+    let drafts = v.drafts();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].edits[0].input, "draft text 7731");
+    let cur = v.current_of(&drafts[0].doc_id).unwrap().doc_id.clone();
+    let (name, _, data) = v.read(&cur, &quiet).unwrap();
+    let data = sv_client::sheet::save(&name, &data, &drafts[0].edits).unwrap();
+    let p = v.upload_version(&cur, &data, &quiet).unwrap();
+    let new = v.commit_add(p, &quiet).unwrap().doc.doc_id;
+    v.remove_draft(&drafts[0].doc_id).unwrap();
+    assert!(v.drafts().is_empty());
+    assert_eq!(
+        &*v.read(&new, &quiet).unwrap().2,
+        b"name,secret\ndraft text 7731\n"
+    );
+    assert_eq!(v.docs()[0].versions.len(), 1);
+
+    // Another vault cannot read this one's drafts.
+    let mut other = locked(&e.tmp.join("o"), &e.ep, "g-hal")
+        .create(PASS, false)
+        .unwrap();
+    other.add_bytes("x.csv", b"x\n", &quiet).unwrap();
+    v.save_draft(&new, "t.csv", &edits).unwrap();
+    let mine = walk(&dir)
+        .into_iter()
+        .find(|p| p.extension().is_some_and(|x| x == "draft"))
+        .unwrap();
+    let index = walk(&e.tmp.join("o"))
+        .into_iter()
+        .find(|p| p.ends_with("index.log"))
+        .unwrap();
+    let theirs = index.with_file_name("drafts");
+    std::fs::create_dir_all(&theirs).unwrap();
+    std::fs::copy(&mine, theirs.join(mine.file_name().unwrap())).unwrap();
+    assert!(other.drafts().is_empty());
+}
+
 /// Images before the image vault is on: stored with a preview, listed on every device, found by
 /// name, kept out of answers; a file that is not really an image is still stored.
 #[test]

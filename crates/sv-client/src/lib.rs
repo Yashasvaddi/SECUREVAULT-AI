@@ -9,12 +9,13 @@ pub mod extract;
 pub mod google;
 pub mod local_ai;
 pub mod rag;
+pub mod sheet;
 pub mod vault;
 
 pub use google::GoogleConfig;
 pub use vault::{
-    AddResult, Answer, Device, DocInfo, Endpoints, ImageFolder, Profile, Progress, Session, SignIn,
-    Source, Vault,
+    AddResult, Answer, Device, DocInfo, Draft, Endpoints, ImageFolder, Profile, Progress, Session,
+    SignIn, Source, Vault, Version,
 };
 
 /// Client error: a short message safe to show in the UI. Never contains key material.

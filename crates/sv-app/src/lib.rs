@@ -38,6 +38,14 @@ struct AppState {
     cancelled: Mutex<HashSet<u64>>,
     /// The phone app is in the background (`ai_rest`).
     hidden: AtomicBool,
+    /// The spreadsheet open in the editor. Its decrypted bytes stay here, never in the page.
+    sheet: Mutex<Option<OpenSheet>>,
+}
+
+struct OpenSheet {
+    doc_id: String,
+    name: String,
+    data: Zeroizing<Vec<u8>>,
 }
 
 /// A running task: tells whether the user cancelled it, and forgets the id when done.
@@ -282,6 +290,7 @@ fn unlock(st: State<AppState>, password: String, remember: bool, create: bool) -
 /// Lock the vault and forget the Google sign-in.
 #[tauri::command(async)]
 fn logout(st: State<AppState>) -> Res<()> {
+    *st.sheet.lock().map_err(lock_err)? = None;
     *st.locked.lock().map_err(lock_err)? = None;
     if let Some(v) = st.vault.write().map_err(lock_err)?.take() {
         v.logout();
@@ -396,7 +405,7 @@ fn add_files(
     } else {
         dialog.add_filter(
             "Documents",
-            &["pdf", "docx", "txt", "md", "markdown", "csv"],
+            &["pdf", "docx", "xlsx", "txt", "md", "markdown", "csv"],
         )
     }
     .add_filter("All files", &["*"]);
@@ -509,6 +518,141 @@ fn view(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<V
         None => text,
     };
     Ok(json!({"name": name, "text": text}))
+}
+
+/// Decrypt a spreadsheet for the editor: its sheets and cells.
+#[tauri::command(async)]
+fn sheet_open(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<Value> {
+    let task = Task { st: &st, id: task };
+    let (name, _, data) = read_vault(&st, |v| {
+        v.read(&doc_id, &progress(&app, task.id, "read", "", 1, 1))
+    })?;
+    if task.cancelled() {
+        return Err(CANCELLED.into());
+    }
+    let book = sv_client::sheet::open(&name, &data).map_err(|e| e.to_string())?;
+    let open = OpenSheet {
+        doc_id,
+        name: name.clone(),
+        data,
+    };
+    *st.sheet.lock().map_err(lock_err)? = Some(open);
+    Ok(json!({"name": name, "book": book}))
+}
+
+/// Upload `data` as the newest version of document `cur` and list it in its place, keeping
+/// the earlier versions (and removing those past `MAX_VERSIONS`). The new version is listed
+/// before anything is removed, so a failure at any step loses nothing. Returns the new
+/// version, and a warning if old versions could not be tidied.
+fn save_version(
+    app: &AppHandle,
+    st: &AppState,
+    task: u64,
+    cur: &str,
+    name: &str,
+    data: &[u8],
+) -> Res<(DocInfo, Option<String>)> {
+    let p = progress(app, task, "save", name, 1, 1);
+    let pending = read_vault(st, |v| v.upload_version(cur, data, &p))?;
+    let added = with_vault(st, |v| v.commit_add(pending, &p))?;
+    p("tidying", None);
+    let warning = with_vault(st, |v| v.prune_versions()).err();
+    Ok((added.doc, warning))
+}
+
+/// Save the editor's changes as a new version of the spreadsheet. They are kept in an
+/// encrypted draft on this device first, so a crash or a lost connection loses nothing:
+/// the next unlock saves the draft (`draft_save`).
+#[tauri::command(async)]
+fn sheet_save(
+    app: AppHandle,
+    st: State<AppState>,
+    edits: Vec<sv_client::sheet::Edit>,
+    task: u64,
+) -> Res<Value> {
+    let mut g = st.sheet.lock().map_err(lock_err)?; // one save at a time
+    let open = g.as_mut().ok_or("no spreadsheet is open")?;
+    read_vault(&st, |v| v.save_draft(&open.doc_id, &open.name, &edits))?;
+    let data = Zeroizing::new(
+        sv_client::sheet::save(&open.name, &open.data, &edits).map_err(|e| e.to_string())?,
+    );
+    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data)?;
+    let old = std::mem::replace(&mut open.doc_id, doc.doc_id.clone());
+    open.data = data;
+    let _ = read_vault(&st, |v| v.remove_draft(&old)); // left behind, it is saved again: no harm
+    let book = sv_client::sheet::open(&open.name, &open.data).map_err(|e| e.to_string())?;
+    Ok(json!({"doc": doc, "book": book, "warning": warning}))
+}
+
+/// Keep the editor's unsaved edits in an encrypted draft on this device.
+#[tauri::command(async)]
+fn sheet_draft(st: State<AppState>, edits: Vec<sv_client::sheet::Edit>) -> Res<()> {
+    let g = st.sheet.lock().map_err(lock_err)?;
+    let open = g.as_ref().ok_or("no spreadsheet is open")?;
+    read_vault(&st, |v| v.save_draft(&open.doc_id, &open.name, &edits))
+}
+
+/// Make an earlier version the newest one. The version shown until now stays as an earlier
+/// version, so restoring loses nothing either.
+#[tauri::command(async)]
+fn sheet_restore(app: AppHandle, st: State<AppState>, version: String, task: u64) -> Res<Value> {
+    let mut g = st.sheet.lock().map_err(lock_err)?;
+    let open = g.as_mut().ok_or("no spreadsheet is open")?;
+    let (_, _, data) = read_vault(&st, |v| {
+        v.read(&version, &progress(&app, task, "save", &open.name, 1, 1))
+    })?;
+    let book = sv_client::sheet::open(&open.name, &data).map_err(|e| e.to_string())?;
+    let (doc, warning) = save_version(&app, &st, task, &open.doc_id, &open.name, &data)?;
+    open.doc_id = doc.doc_id.clone();
+    open.data = data;
+    Ok(json!({"doc": doc, "book": book, "warning": warning}))
+}
+
+/// Unsaved spreadsheet edits kept on this device: the file they belong to (`current`, absent
+/// if it is gone from the vault) and how many cells changed.
+#[tauri::command(async)]
+fn drafts(st: State<AppState>) -> Res<Vec<Value>> {
+    read_vault(&st, |v| {
+        Ok(v.drafts()
+            .into_iter()
+            .map(|d| {
+                let current = v.current_of(&d.doc_id).map(|c| c.doc_id.clone());
+                json!({"doc_id": d.doc_id, "name": d.name, "count": d.edits.len(), "saved": d.saved, "current": current})
+            })
+            .collect())
+    })
+}
+
+/// Save a draft's edits onto the newest version of its file, then forget the draft.
+#[tauri::command(async)]
+fn draft_save(app: AppHandle, st: State<AppState>, doc_id: String, task: u64) -> Res<()> {
+    let (draft, cur) = read_vault(&st, |v| {
+        let d = (v.drafts().into_iter())
+            .find(|d| d.doc_id == doc_id)
+            .ok_or_else(|| sv_client::Error("the draft is gone".into()))?;
+        let cur = v
+            .current_of(&doc_id)
+            .map(|c| c.doc_id.clone())
+            .ok_or_else(|| sv_client::Error("the file is no longer in your vault".into()))?;
+        Ok((d, cur))
+    })?;
+    let (name, _, data) = read_vault(&st, |v| {
+        v.read(&cur, &progress(&app, task, "save", &draft.name, 1, 1))
+    })?;
+    let data = sv_client::sheet::save(&name, &data, &draft.edits).map_err(|e| e.to_string())?;
+    save_version(&app, &st, task, &cur, &name, &data)?;
+    read_vault(&st, |v| v.remove_draft(&doc_id))
+}
+
+#[tauri::command(async)]
+fn draft_discard(st: State<AppState>, doc_id: String) -> Res<()> {
+    read_vault(&st, |v| v.remove_draft(&doc_id))
+}
+
+#[tauri::command(async)]
+fn sheet_close(st: State<AppState>) -> Res<()> {
+    *st.sheet.lock().map_err(lock_err)? = None;
+    Ok(())
 }
 
 /// Decrypt and write to a location the user picks. Returns false if cancelled.
@@ -868,6 +1012,14 @@ pub fn run() {
             add_files,
             cancel,
             view,
+            sheet_open,
+            sheet_save,
+            sheet_draft,
+            sheet_restore,
+            sheet_close,
+            drafts,
+            draft_save,
+            draft_discard,
             save_as,
             delete,
             ask,

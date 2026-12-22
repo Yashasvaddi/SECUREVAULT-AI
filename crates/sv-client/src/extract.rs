@@ -1,4 +1,4 @@
-//! Text extraction for documents: TXT/MD/CSV, PDF and DOCX. Runs on the client only.
+//! Text extraction for documents: TXT/MD/CSV, PDF, DOCX and XLSX. Runs on the client only.
 
 use std::io::{Cursor, Read};
 
@@ -12,6 +12,7 @@ pub enum Kind {
     Text,
     Pdf,
     Docx,
+    Xlsx,
     Image,
     Other,
 }
@@ -22,6 +23,7 @@ impl Kind {
             "txt" | "md" | "markdown" | "csv" => Self::Text,
             "pdf" => Self::Pdf,
             "docx" => Self::Docx,
+            "xlsx" => Self::Xlsx,
             "jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp" => Self::Image,
             _ => Self::Other,
         }
@@ -32,6 +34,7 @@ impl Kind {
             Self::Text => "text",
             Self::Pdf => "pdf",
             Self::Docx => "docx",
+            Self::Xlsx => "xlsx",
             Self::Image => "image",
             Self::Other => "other",
         }
@@ -68,6 +71,8 @@ pub fn upload_name(given: Option<&str>, link: &str, data: &[u8]) -> String {
         ("Document from phone", "pdf")
     } else if data.starts_with(b"PK\x03\x04") && data.windows(5).any(|w| w == b"word/") {
         ("Document from phone", "docx")
+    } else if data.starts_with(b"PK\x03\x04") && data.windows(3).any(|w| w == b"xl/") {
+        ("Spreadsheet from phone", "xlsx")
     } else if std::str::from_utf8(data).is_ok() {
         ("Document from phone", "txt")
     } else {
@@ -113,6 +118,7 @@ pub fn text(name: &str, data: &[u8]) -> Result<Option<String>> {
             .map_err(|_| Error("not valid UTF-8 text".into())),
         Kind::Pdf => pdf(data).map(Some),
         Kind::Docx => docx(data).map(Some),
+        Kind::Xlsx => crate::sheet::text(name, data).map(Some),
         Kind::Image | Kind::Other => Ok(None),
     }
 }
@@ -267,6 +273,7 @@ mod tests {
         assert_eq!(Kind::of("a.MD"), Kind::Text);
         assert_eq!(Kind::of("a.pdf"), Kind::Pdf);
         assert_eq!(Kind::of("a.docx"), Kind::Docx);
+        assert_eq!(Kind::of("a.XLSX"), Kind::Xlsx);
         assert_eq!(Kind::of("a.PNG"), Kind::Image);
         assert_eq!(Kind::of("a.heic"), Kind::Other);
         assert_eq!(text("a.png", b"x").ok(), Some(None));

@@ -33,6 +33,12 @@ const win = window.__TAURI__.window.getCurrentWindow();
 $("w-min").onclick = () => win.minimize();
 $("w-max").onclick = () => win.toggleMaximize();
 $("w-close").onclick = () => win.close();
+// Closing the app (✕, Alt+F4, the taskbar) saves the open spreadsheet first.
+win.onCloseRequested(async (e) => {
+  if (!sheet) return;
+  e.preventDefault();
+  if (await closeSheet()) await win.destroy();
+});
 
 // ---------------------------------------------------------------- helpers
 function say(text, ok = false) {
@@ -80,7 +86,9 @@ const STAGES = {
   setup: [["downloading", "Downloading"], ["verifying", "Checking the file"]],
   delete: [["removing", "Removing from Google Drive"], ["erasing", "Erasing text and embeddings"]],
 };
-const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI", delete: "Deleting from your vault" };
+STAGES.save = [["downloading", "Downloading from Google Drive"], ["decrypting", "Decrypting on this device"],
+  ...STAGES.upload, ["tidying", "Tidying older versions"]];
+const TITLES = { upload: "Adding to your vault", read: "Opening your document", setup: "Setting up local AI", delete: "Deleting from your vault", save: "Saving your spreadsheet" };
 const tasks = new Map();
 let taskSeq = Date.now(); // ids stay unique across reloads of the page
 
@@ -102,8 +110,8 @@ function startTask(op, file = "", show = false) {
     invoke("cancel", { task: t.id }).catch(() => {});
     if (op === "read") endTask(t); // nothing is waited for: the decrypted result is dropped
   };
-  // A delete is not stopped halfway (Drive and the index would disagree); it shows its elapsed time.
-  if (op === "delete") {
+  // A delete or save is not stopped halfway (Drive and the index would disagree); it shows its elapsed time.
+  if (op === "delete" || op === "save") {
     x.hidden = true;
     const t0 = Date.now();
     t.timer = setInterval(() => { card.querySelector(".t-time").textContent = `${Math.round((Date.now() - t0) / 1000)} s`; }, 1000);
@@ -297,6 +305,7 @@ async function showApp(s) {
   offline = s.offline;
   say(s.warnings.length ? "Warnings:\n" + s.warnings.join("\n") : "");
   renderFiles(await invoke("list"));
+  if (!offline) recoverDrafts(); // in the background
   await loadModels();
   const p = await loadProfile();
   const aiMode = (await invoke("ai_status")).mode;
@@ -337,6 +346,7 @@ $("ai-open").onclick = () => { switchView("profile"); $("p-ai").closest(".card")
 document.querySelectorAll(".nav").forEach((b) => (b.onclick = () => switchView(b.dataset.view)));
 
 $("logout").onclick = async () => {
+  if (!(await closeSheet())) return; // saved first
   await run($("logout"), "…", () => invoke("logout"));
   $("chat").replaceChildren(agentMsg("Ready. Ask about any document you have uploaded."));
   imgHits = null; imgFolder = null; $("form-img-search").q.value = "";
@@ -556,7 +566,7 @@ function renderFiles(all) {
   const box = $("files");
   box.replaceChildren();
   $("count").textContent = `${list.length} file${list.length === 1 ? "" : "s"}`;
-  if (!list.length) return box.append(el("div", "empty", "No files yet. Add a PDF, DOCX, TXT, MD or CSV file."));
+  if (!list.length) return box.append(el("div", "empty", "No files yet. Add a PDF, DOCX, XLSX, TXT, MD or CSV file."));
   for (const d of list) {
     const card = el("div", "card file");
     const top = el("div", "file-top");
@@ -564,11 +574,14 @@ function renderFiles(all) {
     const info = el("div", "file-info");
     const name = el("div", "name", d.name);
     name.title = d.name; // long names are cut with "…" on the card
-    info.append(name, el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleString()}`));
+    const older = d.versions?.length ? ` · ${d.versions.length} earlier version${d.versions.length === 1 ? "" : "s"}` : "";
+    info.append(name, el("div", "meta", `${fmtSize(d.size)} · ${new Date(d.created * 1000).toLocaleString()}${older}`));
     top.append(info);
     const tag = el("span", `tag ${d.chunks ? "yes" : "no"}`, d.chunks ? `searchable · ${d.chunks} chunk${d.chunks === 1 ? "" : "s"}` : "stored only");
     const acts = el("div", "row");
-    if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
+    // a spreadsheet opens in the editor, which shows all of it
+    if (/\.(xlsx|csv)$/i.test(d.name)) acts.append(button("Edit", "primary", (b) => openSheet(d, b)));
+    else if (d.kind !== "other") acts.append(button("View", "", (b) => openDoc(d.doc_id, b)));
     acts.append(...saveDelete(d));
     card.append(top, tag, acts);
     box.append(card);
@@ -799,6 +812,312 @@ function closeViewer() {
 }
 $("viewer-close").onclick = closeViewer;
 $("viewer").addEventListener("cancel", (e) => { e.preventDefault(); closeViewer(); });
+
+// ---------------------------------------------------------------- spreadsheet editor
+// The decrypted file stays in Rust; the page gets the cells and sends back only the edits.
+// Cells are drawn only where the grid is scrolled to, so large sheets stay quick.
+const RH = phone ? 32 : 26, CW = 104, HW = 52, MAX_ROW = 1048576, MAX_COL = 16384; // taller rows for fingers
+let sheet = null; // {docId, name, book, cells: [Map "r:c" → cell], cur, sel, rows, cols, edits: Map "s:r:c" → input, editing, saving}
+const colName = (c) => { let s = ""; for (; c > 0; c = Math.floor((c - 1) / 26)) s = String.fromCharCode(65 + (c - 1) % 26) + s; return s; };
+const cellAt = (r, c) => sheet.cells[sheet.cur].get(`${r}:${c}`);
+const editAt = (r, c) => sheet.edits.get(`${sheet.cur}:${r}:${c}`);
+// What the cell holds, as typed: its formula, else its value.
+function rawAt(r, c) {
+  const e = editAt(r, c);
+  if (e !== undefined) return e;
+  const x = cellAt(r, c);
+  return x ? x.formula ?? x.value : "";
+}
+function sheetState(text) { $("sheet-state").textContent = text; }
+function showUnsaved() {
+  const n = sheet.edits.size;
+  sheetState(sheet.saving ? "Saving…" : n ? `${n} unsaved change${n === 1 ? "" : "s"}` : "All changes saved");
+  $("sheet-save").disabled = sheet.saving || !n;
+}
+function loadBook(book) {
+  sheet.book = book;
+  sheet.cells = book.sheets.map((s) => new Map(s.cells.map((c) => [`${c.row}:${c.col}`, c])));
+}
+function sizeGrid() {
+  let mr = 0, mc = 0;
+  for (const c of sheet.cells[sheet.cur].values()) { mr = Math.max(mr, c.row); mc = Math.max(mc, c.col); }
+  for (const k of sheet.edits.keys()) {
+    const [s, r, c] = k.split(":").map(Number);
+    if (s === sheet.cur) { mr = Math.max(mr, r); mc = Math.max(mc, c); }
+  }
+  sheet.rows = Math.min(MAX_ROW, Math.max(mr + 30, 60, sheet.sel.r + 10));
+  sheet.cols = Math.min(MAX_COL, Math.max(mc + 6, 16, sheet.sel.c + 3));
+  $("sheet-space").style.width = `${HW + sheet.cols * CW}px`;
+  $("sheet-space").style.height = `${RH + sheet.rows * RH}px`;
+}
+function renderTabs() {
+  $("sheet-tabs").replaceChildren(...sheet.book.sheets.map((s, i) => {
+    const b = el("button", "", s.name);
+    b.type = "button"; b.setAttribute("role", "tab"); b.setAttribute("aria-selected", String(i === sheet.cur));
+    b.onclick = () => { finishEdit(true); sheet.cur = i; sheet.sel = { r: 1, c: 1 }; $("sheet-grid").scrollTo(0, 0); renderTabs(); sizeGrid(); select(1, 1); };
+    return b;
+  }));
+}
+let drawing = 0;
+function renderGrid() {
+  drawing = 0;
+  if (!sheet) return;
+  const g = $("sheet-grid"), top = g.scrollTop, left = g.scrollLeft;
+  const r0 = Math.max(1, Math.floor(top / RH)), r1 = Math.min(sheet.rows, Math.ceil((top + g.clientHeight) / RH));
+  const c0 = Math.max(1, Math.floor((left - HW) / CW) + 1), c1 = Math.min(sheet.cols, Math.floor((left + g.clientWidth - HW) / CW) + 1);
+  const { r: sr, c: sc } = sheet.sel;
+  const out = [];
+  const place = (d, x, y, w) => { d.style.left = `${x}px`; d.style.top = `${y}px`; if (w) d.style.width = `${w}px`; out.push(d); };
+  for (let r = r0; r <= r1; r++) {
+    for (let c = c0; c <= c1; c++) {
+      const x = cellAt(r, c), e = editAt(r, c);
+      let text = e ?? x?.value ?? "", cls = "sc";
+      if (e !== undefined) cls += " edited";
+      else if (x && !x.value && x.formula) { text = x.formula; cls += " calc"; } // written here, calculated by Excel
+      if (x?.locked) cls += " locked";
+      if (text && /^-?[\d,]*\.?\d+(e[+-]?\d+)?%?$/i.test(text)) cls += " num";
+      const d = el("div", cls, text);
+      if (text.length > 12) d.title = text;
+      place(d, HW + (c - 1) * CW, r * RH);
+    }
+    place(el("div", `sh${r === sr ? " on" : ""}`, String(r)), left, r * RH, HW);
+  }
+  for (let c = c0; c <= c1; c++) place(el("div", `sh${c === sc ? " on" : ""}`, colName(c)), HW + (c - 1) * CW, top, CW);
+  place(el("div", "sh corner"), left, top, HW);
+  $("sheet-cells").replaceChildren(...out);
+  const sel = $("sheet-sel");
+  sel.style.left = `${HW + (sc - 1) * CW}px`; sel.style.top = `${sr * RH}px`;
+}
+const redraw = () => { if (!drawing) drawing = requestAnimationFrame(renderGrid); };
+$("sheet-grid").addEventListener("scroll", redraw);
+new ResizeObserver(redraw).observe($("sheet-grid"));
+function select(r, c) {
+  r = Math.min(MAX_ROW, Math.max(1, r)); c = Math.min(MAX_COL, Math.max(1, c));
+  sheet.sel = { r, c };
+  if (r + 5 > sheet.rows || c + 2 > sheet.cols) sizeGrid();
+  // keep it clear of the headers
+  const g = $("sheet-grid"), y = r * RH, x = HW + (c - 1) * CW;
+  if (y < g.scrollTop + RH) g.scrollTop = y - RH;
+  else if (y + RH > g.scrollTop + g.clientHeight) g.scrollTop = y + RH - g.clientHeight;
+  if (x < g.scrollLeft + HW) g.scrollLeft = x - HW;
+  else if (x + CW > g.scrollLeft + g.clientWidth) g.scrollLeft = x + CW - g.clientWidth;
+  $("sheet-addr").textContent = colName(c) + r;
+  $("sheet-input").value = rawAt(r, c);
+  renderGrid();
+}
+// Put `input` in a cell; typing back what was there before undoes the edit.
+function setCell(r, c, input) {
+  if (cellAt(r, c)?.locked) return sheetState(`${colName(c)}${r} is part of an array formula: only Excel can change it.`);
+  const x = cellAt(r, c), key = `${sheet.cur}:${r}:${c}`;
+  if (input === (x ? x.formula ?? x.value : "")) sheet.edits.delete(key); else sheet.edits.set(key, input);
+  showUnsaved();
+  draftSoon();
+}
+const editList = (entries) => entries.map(([k, input]) => { const [s, r, c] = k.split(":").map(Number); return { sheet: s, row: r, col: c, input }; });
+// Unsaved edits are kept, encrypted, on this device within a second, for a crash or a lost
+// connection; the next unlock saves them. Not while saving: the save writes its own draft.
+let draftTimer = 0;
+function draftSoon() {
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => {
+    if (sheet && !sheet.saving) invoke("sheet_draft", { edits: editList([...sheet.edits]) }).catch((e) => sheetState(`Could not keep a draft: ${e}`));
+  }, 1000);
+}
+function startEdit(text) {
+  const { r, c } = sheet.sel;
+  if (cellAt(r, c)?.locked) return sheetState(`${colName(c)}${r} is part of an array formula: only Excel can change it.`);
+  const inp = $("sheet-edit");
+  sheet.editing = true;
+  inp.style.left = `${HW + (c - 1) * CW}px`; inp.style.top = `${r * RH}px`;
+  inp.value = text ?? rawAt(r, c);
+  inp.hidden = false; inp.focus();
+  inp.setSelectionRange(inp.value.length, inp.value.length);
+}
+// Leave the cell being edited, keeping what was typed (or not).
+function finishEdit(keep) {
+  if (!sheet?.editing) return;
+  sheet.editing = false;
+  const inp = $("sheet-edit");
+  if (keep) setCell(sheet.sel.r, sheet.sel.c, inp.value);
+  inp.hidden = true;
+  $("sheet-grid").focus({ preventScroll: true });
+  select(sheet.sel.r, sheet.sel.c);
+}
+$("sheet-edit").addEventListener("keydown", (e) => {
+  const move = { Enter: [e.shiftKey ? -1 : 1, 0], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
+  if (move) { e.preventDefault(); finishEdit(true); select(sheet.sel.r + move[0], sheet.sel.c + move[1]); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); finishEdit(false); }
+});
+$("sheet-edit").addEventListener("blur", () => finishEdit(true));
+$("sheet-grid").addEventListener("keydown", (e) => {
+  if (!sheet || sheet.editing || e.target !== $("sheet-grid")) return;
+  const page = Math.max(1, Math.floor($("sheet-grid").clientHeight / RH) - 2);
+  const move = { ArrowUp: [-1, 0], ArrowDown: [1, 0], ArrowLeft: [0, -1], ArrowRight: [0, 1], PageUp: [-page, 0], PageDown: [page, 0],
+    Enter: [e.shiftKey ? -1 : 1, 0], Tab: [0, e.shiftKey ? -1 : 1] }[e.key];
+  const { r, c } = sheet.sel;
+  if (move) { e.preventDefault(); select(r + move[0], c + move[1]); }
+  else if (e.key === "Home") { e.preventDefault(); select(e.ctrlKey ? 1 : r, 1); }
+  else if (e.key === "F2") { e.preventDefault(); startEdit(); }
+  else if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); setCell(r, c, ""); select(r, c); }
+  else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) { e.preventDefault(); startEdit(e.key); }
+});
+$("sheet-space").addEventListener("mousedown", (e) => {
+  if (e.target === $("sheet-edit")) return;
+  const g = $("sheet-grid"), box = $("sheet-space").getBoundingClientRect();
+  const x = e.clientX - box.left, y = e.clientY - box.top;
+  if (y < g.scrollTop + RH || x < g.scrollLeft + HW) return; // a header
+  e.preventDefault();
+  finishEdit(true);
+  g.focus({ preventScroll: true });
+  const r = Math.floor(y / RH), c = Math.floor((x - HW) / CW) + 1;
+  // phones have no keys to type into a cell: a second tap on it edits it
+  if (phone && r === sheet.sel.r && c === sheet.sel.c) return startEdit();
+  select(r, c);
+});
+$("sheet-space").addEventListener("dblclick", (e) => { if (e.target !== $("sheet-edit")) startEdit(); });
+// The bar above the grid edits the selected cell too.
+$("sheet-input").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); setCell(sheet.sel.r, sheet.sel.c, e.target.value); $("sheet-grid").focus(); select(sheet.sel.r + 1, sheet.sel.c); }
+  else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); $("sheet-grid").focus(); select(sheet.sel.r, sheet.sel.c); }
+});
+$("sheet").addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") { e.preventDefault(); finishEdit(true); saveSheet(); }
+});
+$("sheet").addEventListener("cancel", (e) => { e.preventDefault(); if (!sheet?.editing && !$("versions").open) closeSheet(); });
+$("sheet-close").onclick = () => closeSheet();
+$("sheet-save").onclick = () => { finishEdit(true); saveSheet(); };
+
+async function openSheet(d, btn) {
+  const t = startTask("read", d.name, true);
+  const r = await run(btn, "Decrypting…", () => invoke("sheet_open", { docId: d.doc_id, task: t.id }), (e) => t.cancelled || say(e));
+  endTask(t);
+  if (!r) return;
+  if (t.cancelled) return invoke("sheet_close").catch(() => {});
+  sheet = { docId: d.doc_id, name: r.name, cur: 0, sel: { r: 1, c: 1 }, edits: new Map(), editing: false, saving: false };
+  loadBook(r.book);
+  $("sheet-title").textContent = r.name;
+  $("sheet").showModal();
+  if (phone) history.pushState({ sheet: true }, ""); // Android's back button closes the editor
+  renderTabs(); sizeGrid(); showUnsaved(); showVersions();
+  $("sheet-grid").scrollTo(0, 0); $("sheet-grid").focus();
+  select(1, 1);
+}
+// Saves the edits as a new version. True when everything is saved.
+function saveSheet() {
+  if (!sheet) return Promise.resolve(true);
+  if (sheet.saving) return sheet.saving;
+  if (!sheet.edits.size) return Promise.resolve(true);
+  const s = sheet, sent = [...s.edits];
+  s.saving = (async () => {
+    clearTimeout(draftTimer);
+    const t = startTask("save", s.name, true);
+    try {
+      const r = await invoke("sheet_save", { edits: editList(sent), task: t.id });
+      for (const [k, v] of sent) if (s.edits.get(k) === v) s.edits.delete(k); // edits made meanwhile stay
+      s.docId = r.doc.doc_id;
+      loadBook(r.book);
+      s.saving = false; showUnsaved();
+      if (r.warning) sheetState(`Saved. Older versions could not be tidied: ${r.warning}`);
+      if (s.edits.size) draftSoon();
+      renderGrid();
+      renderFiles(await invoke("list"));
+      showVersions();
+      return !s.edits.size;
+    } catch (e) {
+      s.saving = false; showUnsaved();
+      sheetState(`Not saved: ${e}. Your changes are kept, encrypted, on this computer; try Save again.`);
+      return false;
+    } finally { endTask(t); }
+  })();
+  showUnsaved();
+  return s.saving;
+}
+// Close the editor, saving first. If the save fails the user decides; the edits stay in the
+// encrypted draft either way, and the next unlock saves them. True when it closed.
+async function closeSheet() {
+  if (!sheet) return true;
+  finishEdit(true);
+  if (!(await saveSheet()) && !confirm(`"${sheet.name}" could not be saved just now. Your changes are kept, encrypted, on this computer and are saved the next time you open your vault with internet.\n\nClose anyway?`)) return false;
+  if (sheet.edits.size) await invoke("sheet_draft", { edits: editList([...sheet.edits]) }).catch(() => {});
+  sheet = null;
+  if (history.state?.sheet) history.back(); // its entry for the back button
+  $("sheet").close(); $("versions").close();
+  $("sheet-cells").replaceChildren(); $("sheet-input").value = ""; $("sheet-edit").value = "";
+  invoke("sheet_close").catch(() => {});
+  return true;
+}
+// Android's back button: a step back, then closing the editor (saving first), not the app.
+window.addEventListener("popstate", async () => {
+  if (!sheet) return;
+  const stay = () => history.pushState({ sheet: true }, "");
+  if ($("versions").open) { $("versions").close(); return stay(); }
+  if (sheet.editing) { finishEdit(false); return stay(); }
+  stay(); // closeSheet takes it back once it has closed
+  await closeSheet();
+});
+// An app in the background may be stopped without warning (phones): keep the draft now.
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden || !sheet) return;
+  finishEdit(true);
+  clearTimeout(draftTimer);
+  if (sheet.edits.size && !sheet.saving) invoke("sheet_draft", { edits: editList([...sheet.edits]) }).catch(() => {});
+});
+// Earlier versions of the open file, to restore one.
+function showVersions() {
+  const d = docs.find((x) => x.doc_id === sheet?.docId);
+  const n = d?.versions?.length || 0;
+  $("sheet-versions").disabled = !n;
+  $("sheet-versions").textContent = n ? `Versions (${n})` : "Versions";
+}
+$("sheet-versions").onclick = () => {
+  const d = docs.find((x) => x.doc_id === sheet?.docId);
+  if (!d) return;
+  $("versions-list").replaceChildren(...(d.versions || []).map((v, i) => {
+    const row = el("div", "version");
+    row.append(el("div", "", `${new Date(v.created * 1000).toLocaleString()} · ${fmtSize(v.size)}${i === 0 ? " · the one before this" : ""}`),
+      button("Restore", "", (b) => restoreVersion(v, b)));
+    return row;
+  }));
+  $("versions").showModal();
+};
+$("versions-close").onclick = () => $("versions").close();
+async function restoreVersion(v, btn) {
+  if (sheet.edits.size && !(await saveSheet())) return $("versions").close(); // the reason shows in the editor
+  await run(btn, "Restoring…", async () => {
+    const t = startTask("save", sheet.name, true);
+    try {
+      const r = await invoke("sheet_restore", { version: v.doc_id, task: t.id });
+      sheet.docId = r.doc.doc_id;
+      loadBook(r.book); sizeGrid(); renderTabs(); select(1, 1);
+      renderFiles(await invoke("list"));
+      showVersions();
+      $("versions").close();
+      sheetState(`Restored the version from ${new Date(v.created * 1000).toLocaleString()}. The one before is kept in Versions.`);
+    } finally { endTask(t); }
+  }, (e) => { $("versions").close(); sheetState(`Not restored: ${e}`); });
+}
+// After an unlock: save edits a crash, a lost connection or a quick close left in drafts.
+async function recoverDrafts() {
+  let list = [];
+  try { list = await invoke("drafts"); } catch { return; }
+  const lines = [];
+  let ok = true;
+  for (const d of list) {
+    const when = new Date(d.saved * 1000).toLocaleString(), what = `${d.count} unsaved change${d.count === 1 ? "" : "s"} to ${d.name} from ${when}`;
+    if (!d.current) {
+      await invoke("draft_discard", { docId: d.doc_id }).catch(() => {});
+      lines.push(`${what} could not be saved: the file is no longer in your vault.`); ok = false;
+      continue;
+    }
+    const t = startTask("save", d.name, true);
+    try { await invoke("draft_save", { docId: d.doc_id, task: t.id }); lines.push(`Saved ${what}.`); }
+    catch (e) { lines.push(`${what} are kept on this computer and saved next time: ${e}`); ok = false; }
+    finally { endTask(t); }
+  }
+  if (!list.length) return;
+  say(lines.join("\n"), ok);
+  renderFiles(await invoke("list"));
+}
 
 // ---------------------------------------------------------------- chat
 function agentMsg(text) {
