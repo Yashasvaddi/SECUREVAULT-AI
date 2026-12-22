@@ -20,6 +20,20 @@ if (ANDROID) {
   document.getElementById("dl-meta").textContent = "Android 8 or newer · 64-bit phones and tablets · preview";
 }
 
+// Macs get the disk image the same way. iPads also say "Macintosh", but have a touch screen.
+const MAC = !ANDROID && /Macintosh/i.test(navigator.userAgent) && navigator.maxTouchPoints < 2;
+if (MAC) {
+  const dmg = document.querySelector(".mac-link");
+  for (const a of document.querySelectorAll(".dl-link")) {
+    a.href = dmg.href;
+    a.setAttribute("download", "");
+    const label = a.querySelector("span");
+    if (label) { label.textContent = "Download for Mac"; a.querySelector("svg").replaceWith(dmg.querySelector("svg").cloneNode(true)); }
+  }
+  for (const a of document.querySelectorAll(".mac-link")) a.style.display = "none";
+  document.getElementById("dl-meta").textContent = "Apple Silicon (M1 or newer) · macOS 13 or later · preview";
+}
+
 // Homepage nav: offer Contribute in the black nav button while the hero's own download button is
 // on screen, and Download once it has scrolled away (see .at-hero in style.css).
 const heroDl = document.getElementById("download");
@@ -35,7 +49,7 @@ if (heroDl && "IntersectionObserver" in window) {
 fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { Accept: "application/vnd.github+json" } })
   .then((r) => (r.ok ? r.json() : Promise.reject(r.status)))
   .then((rel) => {
-    if (ANDROID) return;
+    if (ANDROID || MAC) return;
     const asset = (rel.assets || []).find((a) => /setup\.exe$/i.test(a.name));
     if (!asset) return;
     for (const a of document.querySelectorAll(".dl-link")) a.href = asset.browser_download_url;
