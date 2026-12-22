@@ -199,7 +199,7 @@
       <article class="card glass">
         <span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M5.6 18.4l2.1-2.1M16.3 7.7l2.1-2.1"/><circle cx="12" cy="12" r="3.2"/></svg></span>
         <h3>A private AI, built in</h3>
-        <p>Ask questions about your PDF, Word, text, Markdown and CSV files and get answers with sources. The built-in model (Qwen3 4B) runs locally on your GPU or CPU, or you can use models you already have in Ollama.</p>
+        <p>Ask questions about your PDF, Word, Excel, text, Markdown and CSV files and get answers with sources. The built-in model (Qwen3 4B) runs locally on your GPU or CPU, or you can use models you already have in Ollama.</p>
       </article>
       <article class="card glass">
         <span class="ic"><svg viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg></span>
@@ -213,8 +213,13 @@
       </article>
       <article class="card glass">
         <span class="ic"><svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><circle cx="9" cy="9.5" r="1.8"/><path d="m4 17 5-5 4 4 2.5-2.5L20 18"/></svg></span>
-        <h3>Photos you can search <span class="tagnew">New</span></h3>
+        <h3>Photos you can search</h3>
         <p>Turn on the optional image vault to keep photos and scans encrypted too, and find them by describing them: &ldquo;receipt&rdquo;, &ldquo;beach at sunset&rdquo;. Its image model downloads only if you turn it on, and runs on your device.</p>
+      </article>
+      <article class="card glass wide">
+        <span class="ic"><svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="2.5"/><path d="M3.5 9h17M3.5 14.5h17M9 3.5v17"/></svg></span>
+        <h3>Edit in Excel and Word <span class="tagnew">New</span></h3>
+        <p>Open any file from your vault in Excel, Word or the app your computer uses for it, several at once. Every save goes back to your Drive encrypted, as a new version; the last five are kept. When you close the file, its decrypted copy is deleted and the AI reads the new contents.</p>
       </article>
     </div>
   </section>
@@ -283,7 +288,9 @@
       <details class="glass"><summary>Is there an Android app?</summary>
         <p>Yes, as an early preview for 64-bit phones on Android 8 or newer. It opens the same vault as the Windows app. Download the APK on your phone and allow your browser to install apps when Android asks. Some parts, such as staying signed in and the on-phone AI, are still being built.</p></details>
       <details class="glass"><summary>Is there a Mac version?</summary>
-        <p>Not yet. A macOS version is planned.</p></details>
+        <p>Yes, as an early preview for Macs with Apple Silicon (M1 or newer) on macOS 13 or later: <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/download/mac-preview/SecureVault-AI-mac.dmg">download the disk image</a>. It is not notarized by Apple yet, so the first time, Control-click the app in Applications and choose <b>Open</b>.</p></details>
+      <details class="glass"><summary>Is my file safe while it is open in Excel or Word?</summary>
+        <p>While a file is open, a decrypted copy sits in a private SecureVault folder on your computer, where programs running as you can read it, and Excel or Word may keep their own recovery copies. SecureVault deletes its copy when you close the file. If SecureVault closes first, your saves are uploaded the next time you unlock your vault on that computer.</p></details>
     </div>
   </section>
 
