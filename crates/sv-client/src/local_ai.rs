@@ -1,4 +1,5 @@
-//! Built-in AI: llama.cpp in this process (Vulkan GPU when there is one, else CPU).
+//! Built-in AI: llama.cpp in this process (the GPU through Vulkan, or Metal on a Mac, when
+//! there is one; else the CPU).
 //! The app ships without models; `download` fetches them once, pinned by size + SHA-256.
 //!
 //! Embeddings: nomic-embed-text v1.5 (Q8_0), on every device so vectors match across them.

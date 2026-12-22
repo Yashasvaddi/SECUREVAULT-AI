@@ -26,13 +26,17 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 tract-onnx = "0.23.12"
 tokenizers = { version = "0.22", default-features = false, features = ["fancy-regex"] }
 
-[target.'cfg(windows)'.dependencies]
-# keyring v1 API, Windows Credential Manager (DESIGN D2 "remember this device").
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+# keyring v1 API: Windows Credential Manager, macOS Keychain (DESIGN D2 "remember this device").
 keyring = { version = "4.2.0", default-features = false, features = ["v1", "windows-native-keyring-store"] }
 
-# Built-in AI (llama.cpp). Desktop: Vulkan on any recent GPU, falling back to the CPU.
-[target.'cfg(not(target_os = "android"))'.dependencies]
+# Built-in AI (llama.cpp). Windows: Vulkan on any recent GPU, falling back to the CPU.
+[target.'cfg(not(any(target_os = "android", target_os = "macos")))'.dependencies]
 llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["vulkan"] }
+
+# Mac: Metal, the GPU every Apple Silicon Mac has.
+[target.'cfg(target_os = "macos")'.dependencies]
+llama-cpp-2 = { version = "=0.1.161", default-features = false, features = ["metal"] }
 
 # Android: CPU only. `dynamic-backends` builds llama.cpp's CPU code once per ARM generation and
 # picks the best one for the phone when the app starts; sv-app/build.rs puts them in the APK.

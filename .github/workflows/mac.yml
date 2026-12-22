@@ -1,0 +1,87 @@
+# Builds the Mac app (Apple Silicon: M1 and newer) on GitHub's macOS runners and puts the
+# disk image in the "mac-preview" pre-release. Pre-releases are not "latest", so the landing
+# page's Windows download is unaffected.
+# The app is signed ad hoc, not with an Apple Developer ID: macOS asks to confirm the first
+# start (Control-click the app, Open), see the release notes.
+# Needs repository secrets SV_GOOGLE_CLIENT_ID and SV_GOOGLE_CLIENT_SECRET.
+name: mac
+
+on:
+  push:
+    branches: [main]
+    tags: ["mac-v*"]
+    paths-ignore: ["docs/**", "**.md"] # website and docs changes need no new build
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  dmg:
+    runs-on: macos-15
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Toolchains
+        run: |
+          rustup show active-toolchain
+          npm install -g @tauri-apps/cli@2
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+          restore-keys: mac-
+
+      - name: Build the app and disk image
+        working-directory: crates/sv-app
+        env:
+          SV_GOOGLE_CLIENT_ID: ${{ secrets.SV_GOOGLE_CLIENT_ID }}
+          SV_GOOGLE_CLIENT_SECRET: ${{ secrets.SV_GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -z "$SV_GOOGLE_CLIENT_ID" ]; then
+            echo "::error::Add the SV_GOOGLE_CLIENT_ID and SV_GOOGLE_CLIENT_SECRET secrets"; exit 1
+          fi
+          tauri build --bundles app,dmg --ci
+
+      - uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: mac-${{ hashFiles('Cargo.lock') }}-${{ github.run_id }}
+
+      - name: Check and name the disk image
+        run: |
+          dmg=$(ls target/release/bundle/dmg/*.dmg | head -1)
+          [ -n "$dmg" ] || { echo "::error::no disk image"; exit 1; }
+          app=$(ls -d target/release/bundle/macos/*.app | head -1)
+          codesign --verify --verbose "$app"
+          lipo -archs "$app/Contents/MacOS/"*
+          mkdir dist
+          cp "$dmg" dist/SecureVault-AI-mac.dmg # fixed name, so links stay valid
+          shasum -a 256 dist/*.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SecureVault-AI-mac
+          path: dist/*.dmg
+          if-no-files-found: error
+
+      - name: Publish to mac-preview
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          notes="Preview of the Mac app, for Macs with Apple Silicon (M1 or newer), macOS 13 or later. It is not notarized by Apple yet: open the disk image, drag SecureVault AI to Applications, then Control-click it in Applications and choose Open (once). If macOS says the app is damaged, run: xattr -cr \"/Applications/SecureVault AI.app\""
+          gh release view mac-preview >/dev/null 2>&1 || gh release create mac-preview \
+            --prerelease --target "$GITHUB_SHA" --title "Mac preview" --notes "$notes"
+          for i in 1 2 3 4 5; do
+            gh release upload mac-preview dist/*.dmg --clobber && exit 0
+            echo "upload failed, retrying in $((i * 15))s"; sleep $((i * 15))
+          done
+          exit 1

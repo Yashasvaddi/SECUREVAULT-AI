@@ -56,7 +56,7 @@ const HEADER: usize = 17; // doc_id (16) + op (1)
 const MAX_RECORD_PLAINTEXT: u64 = 64 * 1024 * 1024;
 const MAX_INDEX: u64 = 190 * 1024 * 1024;
 const MAX_BUNDLE: u64 = 64 * 1024;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 const KEYRING_SERVICE: &str = "SecureVault AI";
 const BUNDLE_NAME: &str = "vault.sv";
 /// Subfolder of the vault folder for images (only to keep Drive tidy: names stay random ids).
@@ -128,14 +128,14 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 
 // ---------------------------------------------------------------- remember this device (D2)
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 fn keyring_entry(account_id: &str) -> Result<keyring::Entry> {
     keyring::Entry::new(KEYRING_SERVICE, account_id)
-        .map_err(|e| Error(format!("Credential Manager: {e}")))
+        .map_err(|e| Error(format!("the system key store: {e}")))
 }
 
-/// shortcut: no OS key store off Windows yet; Android Keystore comes with mobile sign-in.
-#[cfg(not(windows))]
+/// shortcut: no OS key store on Android yet; Android Keystore comes with mobile sign-in.
+#[cfg(not(any(windows, target_os = "macos")))]
 mod keyring {
     pub struct Entry;
     impl Entry {
@@ -151,7 +151,7 @@ mod keyring {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 fn keyring_entry(_account_id: &str) -> Result<keyring::Entry> {
     Ok(keyring::Entry)
 }
