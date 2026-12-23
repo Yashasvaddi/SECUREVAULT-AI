@@ -1,6 +1,9 @@
 # SecureVault AI
 
-A Windows desktop app that keeps your documents encrypted in your own Google Drive and
+**Website and downloads: [securevaultai.yashasvaddi.me](https://securevaultai.yashasvaddi.me/)**
+(Windows; Mac and Android previews)
+
+An app that keeps your documents encrypted in your own Google Drive and
 answers questions about them with an AI that runs on your computer. Everything is
 encrypted on the device first: Drive only ever stores ciphertext, and there is no server
 of ours.

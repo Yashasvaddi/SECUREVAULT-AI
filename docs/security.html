@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>How SecureVault AI encrypts your files · Security</title>
+  <meta name="description" content="How SecureVault AI protects your documents: Argon2id keys from your vault password, AES-256-GCM encryption on your device, Google Drive access limited to its own files, and an AI that runs offline.">
+  <link rel="canonical" href="https://securevaultai.yashasvaddi.me/security.html">
+  <meta property="og:type" content="article">
+  <meta property="og:title" content="How SecureVault AI encrypts your files">
+  <meta property="og:description" content="Keys from your vault password, AES-256-GCM on your device, Drive access limited to its own files, and a local AI.">
+  <meta property="og:url" content="https://securevaultai.yashasvaddi.me/security.html">
+  <meta property="og:image" content="https://securevaultai.yashasvaddi.me/ad-thumbnail.jpg">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#e9e8f8">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="sky" aria-hidden="true"><i></i><i></i><i></i></div>
+
+<header class="nav glass">
+  <a class="brand" href="./" aria-label="SecureVault AI home">
+    <svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.5 8 11 4.6-1.5 8-6 8-11V5l-8-3Z" fill="#0b1220"/><path d="M9.5 11V9.5a2.5 2.5 0 0 1 5 0V11" fill="none" stroke="#fff" stroke-width="1.6"/><rect x="8.5" y="11" width="7" height="5.5" rx="1.4" fill="#fff"/></svg>
+    SecureVault AI
+  </a>
+  <nav aria-label="Sections">
+    <a href="./#ad">Video</a>
+    <a href="./#features">Features</a>
+    <a href="./#how">How it works</a>
+    <a href="./#privacy">Privacy</a>
+    <a href="./#faq">FAQ</a>
+    <a href="./#open-source">Contribute</a>
+  </nav>
+  <a class="btn small solid" href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases/latest">Download</a>
+</header>
+
+<main id="top">
+  <article class="policy glass">
+    <h1>How SecureVault AI encrypts your files</h1>
+    <p class="updated">Applies to version 0.1.12</p>
+
+    <p>SecureVault AI encrypts each document on your computer or phone before it is uploaded, keeps it in your own
+      Google Drive, and answers questions about it with an AI that runs on your device. This page explains how, and
+      what it does not protect against. The code is open source, so every step here can be checked in the
+      <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">repository</a>.</p>
+
+    <h2>Your vault password makes the keys</h2>
+    <ul>
+      <li>Your vault password goes through <b>Argon2id</b> (256 MiB of memory, 3 passes) with a random salt, which makes
+        each guess slow and memory-hungry for anyone trying to crack it.</li>
+      <li>The result is never stored. From it, HKDF-SHA256 derives the key that unlocks your vault's main key.</li>
+      <li>The main key is kept in Drive only in wrapped (encrypted) form. Your password never leaves your device, and
+        no one, including the developer, can reset it or recover it for you.</li>
+    </ul>
+
+    <h2>Every file gets its own key</h2>
+    <ul>
+      <li>Each document and image is encrypted with its own random 256-bit key, using <b>AES-256-GCM</b> in 1 MiB
+        segments, so any change to the stored file is detected when it is opened.</li>
+      <li>That key is itself encrypted with your vault's main key and kept in the encrypted index.</li>
+      <li>The search index (the text of your documents and their embeddings) is encrypted the same way. Your device
+        keeps an encrypted copy of it, which is how the vault opens offline.</li>
+    </ul>
+
+    <h2>What is in your Google Drive</h2>
+    <ul>
+      <li>A <b>SecureVault AI</b> folder with <code>vault.sv</code> (your wrapped key and encrypted profile),
+        one <code>.sve</code> file per document with a random name, and <code>index.sv</code>, the encrypted index.</li>
+      <li>The app asks Google only for access to <b>the files it creates</b> (the <code>drive.file</code> permission).
+        It cannot see the rest of your Drive.</li>
+      <li>Google can still see what any storage service sees: how many files there are, their sizes, and when they
+        change. The names of image folders you create are readable in Drive.</li>
+    </ul>
+
+    <h2>The AI runs on your device</h2>
+    <ul>
+      <li>Questions and documents are never sent to an AI service. The built-in AI (llama.cpp) runs on your GPU or
+        processor; on a computer you can use Ollama instead, which also runs locally.</li>
+      <li>The built-in models are downloaded once from Hugging Face and checked against a fixed SHA-256 hash before
+        they are used.</li>
+      <li>SecureVault AI has no server of its own. It talks only to Google (sign-in and your Drive) and, when you
+        download models, Hugging Face.</li>
+    </ul>
+
+    <h2>Deleting a file</h2>
+    <p>Deleting removes the file from Drive permanently, rewrites the index without its text and embeddings, deletes
+      Drive's older revisions of the index, and overwrites the copy on your device.</p>
+
+    <h2>What it does not protect against</h2>
+    <ul>
+      <li><b>A compromised device.</b> Malware on your computer or phone can read what you can read while the vault is open.</li>
+      <li><b>Files open in other apps.</b> While a file is open in Excel, Word or another app, a decrypted copy sits in a
+        private folder on your computer, and that app may keep its own recovery copies. SecureVault deletes its copy when
+        you close the file.</li>
+      <li><b>"Remember this device".</b> With it on, your vault key is kept in Windows Credential Manager or the macOS
+        Keychain, so anyone signed in to your account on that computer can open the vault with Google alone.</li>
+      <li><b>A forgotten password.</b> It cannot be recovered. Keep it somewhere safe.</li>
+      <li><b>Audits.</b> SecureVault AI has not had an independent security audit yet. Found a problem? Please report it
+        privately through the <a href="contact.html">contact page</a>.</li>
+    </ul>
+  </article>
+</main>
+
+<footer>
+  <span>SecureVault AI</span>
+  <a href="security.html">Security</a>
+  <a href="changelog.html">Changelog</a>
+  <a href="contact.html">Contact</a>
+  <a href="privacy.html">Privacy policy</a>
+  <a href="code-signing.html">Code signing policy</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI">GitHub</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/releases">All releases</a>
+  <a href="https://github.com/Yashasvaddi/SECUREVAULT-AI/blob/main/LICENSE">MIT license</a>
+</footer>
+</body>
+</html>
